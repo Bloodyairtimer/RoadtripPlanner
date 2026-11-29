@@ -1,6 +1,6 @@
-import {routeNodes, routeSignature, insertionIndex, formatDriving, campsiteSources, campsiteType, matchesCampsite, defaultCamperProfile} from './planner.mjs';
+import {routeNodes, routeSignature, insertionIndex, formatDriving, campsiteSources, campsiteType, matchesCampsite, defaultCamperProfile, pointAlongLeg} from './planner.mjs';
 const $ = id => document.getElementById(id);
-const state = { trips: [], trip: null, selected: null, selectedLeg: null, dirty: false, busy: false, camps: [], campStop: null, route: null, routeKey: null, routing: false, routeError: null, campWarnings: [], campError: null, campLoading: false, placeTarget: null, insertLeg: null, mapInsert: null };
+const state = { trips: [], trip: null, selected: null, selectedLeg: null, dirty: false, busy: false, camps: [], campStop: null, route: null, routeKey: null, routing: false, routeError: null, campWarnings: [], campError: null, campLoading: false, placeTarget: null, insertLeg: null, insertUnit: 'percent', mapInsert: null };
 let map, stopLayer, campLayer, lineLayer, toastTimer, dragId, placeRequest = 0, campRequest = 0, routeTimer, routeRequest = 0, routeController, queuedRouteKey;
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const clone = value => structuredClone(value);
@@ -187,6 +187,7 @@ function addPlace(place) {
   state.camps = []; dirty(); renderStops(); renderMap(true);
   if ($('place-dialog').open) $('place-dialog').close();
   notify(`${place.name} ${editing ? 'updated' : 'added'}. Your road distances will update.`);
+  return state.selected;
 }
 function openInsert(index) {
   state.insertLeg = index;
@@ -194,6 +195,10 @@ function openInsert(index) {
   $('insert-description').textContent = `${nodes[index].name} → ${nodes[index+1].name}${leg ? ` · ${Math.round(leg.distanceKm)} km · ${formatDriving(leg.durationHours)}` : ''}`;
   $('insert-midpoint').disabled = !leg;
   $('insert-midpoint').title = leg ? 'Add a point halfway along this driving route' : 'Update the driving route first to find the halfway point';
+  state.insertUnit = 'percent';
+  $('insert-position-unit').value = 'percent';
+  $('insert-position-value').value = '50';
+  updateInsertPosition();
   $('insert-dialog').showModal();
 }
 function insertHalfway() {
@@ -203,6 +208,48 @@ function insertHalfway() {
   $('insert-dialog').close();
   addPlace({name:'Halfway stop',latitude:leg.midpoint.latitude,longitude:leg.midpoint.longitude});
   notify('Halfway stop added on the road. Refine its location or find a camping nearby.');
+}
+function insertPosition() {
+  return pointAlongLeg(validRoute()?.legs[state.insertLeg], $('insert-position-value').valueAsNumber, $('insert-position-unit').value);
+}
+function updateInsertPosition() {
+  const input = $('insert-position-value'), leg = validRoute()?.legs[state.insertLeg];
+  input.max = $('insert-position-unit').value === 'percent' ? 100 : leg?.distanceKm ?? 0;
+  input.setCustomValidity('');
+  try {
+    const point = insertPosition(), nodes = routeNodes(state.trip);
+    const km = n => n.toLocaleString(undefined,{maximumFractionDigits:1});
+    $('insert-position-summary').textContent = `${km(point.distanceKm)} km from ${nodes[state.insertLeg].name} (${km(point.percentage)}%) · ${km(leg.distanceKm-point.distanceKm)} km remaining to ${nodes[state.insertLeg+1].name}. Approximate position along the road.`;
+    $('insert-position-summary').classList.remove('invalid');
+  } catch (e) {
+    input.setCustomValidity(e.message);
+    $('insert-position-summary').textContent = e.message;
+    $('insert-position-summary').classList.add('invalid');
+  }
+  const unavailable = !leg || leg.distanceKm <= 0 || state.trip.stops.length >= 100;
+  if (state.trip.stops.length >= 100) $('insert-position-summary').textContent = 'A trip can have up to 100 stops. Remove a stop before adding another.';
+  for (const id of ['insert-position-unit','insert-position-value','insert-position-add','insert-position-camps']) $(id).disabled = unavailable;
+}
+function changeInsertUnit() {
+  const leg = validRoute()?.legs[state.insertLeg];
+  let fraction = .5;
+  try { fraction = pointAlongLeg(leg,$('insert-position-value').valueAsNumber,state.insertUnit).percentage / 100; } catch { /* Reset invalid input to the middle when changing units. */ }
+  state.insertUnit = $('insert-position-unit').value;
+  $('insert-position-value').value = Number((state.insertUnit === 'percent' ? fraction*100 : (leg?.distanceKm ?? 0)*fraction).toPrecision(12));
+  updateInsertPosition();
+}
+async function insertAtPosition(searchCampsites) {
+  updateInsertPosition();
+  if (!$('insert-position-form').reportValidity()) return;
+  let point;
+  try { point = insertPosition(); } catch (e) { notify(e.message,true); return; }
+  if (state.trip.stops.length >= 100) { notify('A trip can have up to 100 stops.',true); return; }
+  const index = insertionIndex(state.trip,state.insertLeg);
+  const label = $('insert-position-unit').value === 'percent' ? `${Number(point.percentage.toFixed(1))}%` : `${Number(point.distanceKm.toFixed(1))} km`;
+  state.placeTarget = {insertIndex:index}; $('place-dialog').dataset.editStop = '';
+  $('insert-dialog').close();
+  const id = addPlace({name:`Travel stop (${label})`,latitude:point.latitude,longitude:point.longitude});
+  if (id && searchCampsites) await openCampsites(id);
 }
 function scheduleRoute() {
   const key = pointKey();
@@ -357,7 +404,7 @@ async function calculateRoute(manual = true) {
     state.routeError = e.message;
     if (manual) notify(e.message,true);
   } finally {
-    if (token === routeRequest) { state.routing = false; queuedRouteKey = null; renderSummary(); renderLegs(); }
+    if (token === routeRequest) { state.routing = false; queuedRouteKey = null; renderSummary(); renderLegs(); if ($('insert-dialog').open) { $('insert-midpoint').disabled = !validRoute()?.legs[state.insertLeg]; updateInsertPosition(); } }
   }
 }
 function exportTrip() {
@@ -385,6 +432,9 @@ $('set-end').addEventListener('click', () => openPlaceDialog('',{endpoint:'end'}
 $('return-home').addEventListener('click', () => { if (!state.trip.startLocation) return; state.trip.endLocation = clone(state.trip.startLocation); dirty(); renderEndpoints(); renderStops(); renderMap(true); });
 $('clear-endpoints').addEventListener('click', () => { state.trip.startLocation = null; state.trip.endLocation = null; dirty(); renderEndpoints(); renderStops(); renderMap(true); });
 $('insert-midpoint').addEventListener('click', insertHalfway);
+$('insert-position-value').addEventListener('input', updateInsertPosition);
+$('insert-position-unit').addEventListener('change', changeInsertUnit);
+$('insert-position-form').addEventListener('submit', e => { e.preventDefault(); insertAtPosition(e.submitter?.id === 'insert-position-camps'); });
 $('insert-search').addEventListener('click', () => { const index = insertionIndex(state.trip,state.insertLeg); $('insert-dialog').close(); openPlaceDialog('',{insertIndex:index}); });
 $('insert-map').addEventListener('click', () => { state.mapInsert = {index:insertionIndex(state.trip,state.insertLeg)}; $('insert-dialog').close(); renderMap(); $('map').scrollIntoView({behavior:'smooth',block:'center'}); });
 $('cancel-map-pick').addEventListener('click', () => { state.mapInsert = null; renderMap(); });
