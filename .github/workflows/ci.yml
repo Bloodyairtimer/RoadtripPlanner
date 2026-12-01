@@ -68,22 +68,25 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
       - name: Smoke test container and persistence
+        env:
+          SMOKE_USERNAME: smoke-test
+          SMOKE_PASSWORD: local-ci-only-roadtrip-password
         shell: bash
         run: |
           set -euo pipefail
           docker volume create test-trips
-          docker run -d --name planner -p 127.0.0.1:8088:8080 -v test-trips:/data roadtrip-planner:test
+          docker run -d --name planner -p 127.0.0.1:8088:8080 -v test-trips:/data -e Auth__Username="$SMOKE_USERNAME" -e Auth__Password="$SMOKE_PASSWORD" roadtrip-planner:test
           trap 'docker logs planner' EXIT
           for i in {1..30}; do
             if curl --fail --silent http://localhost:8088/health; then break; fi
             sleep 1
           done
           curl --fail http://localhost:8088/health
-          curl --fail http://localhost:8088/ | grep -q 'Roadtrip planner'
-          curl --fail -H 'Content-Type: application/json' -d '{"name":"Container smoke test","stops":[],"notes":""}' http://localhost:8088/api/trips
+          curl --fail http://localhost:8088/login.html | grep -q 'Sign in'
+          python3 tests/docker_smoke.py create
           docker restart planner
           for i in {1..30}; do
             if curl --fail --silent http://localhost:8088/health; then break; fi
             sleep 1
           done
-          curl --fail http://localhost:8088/api/trips | grep -q 'Container smoke test'
+          python3 tests/docker_smoke.py restart

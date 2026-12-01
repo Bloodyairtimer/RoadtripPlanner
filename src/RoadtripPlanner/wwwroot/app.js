@@ -1,6 +1,7 @@
 import {routeNodes, routeSignature, insertionIndex, formatDriving, campsiteSources, campsiteType, matchesCampsite, defaultCamperProfile, pointAlongLeg} from './planner.mjs';
 const $ = id => document.getElementById(id);
 const state = { trips: [], trip: null, selected: null, selectedLeg: null, dirty: false, busy: false, camps: [], campStop: null, route: null, routeKey: null, routing: false, routeError: null, campWarnings: [], campError: null, campLoading: false, placeTarget: null, insertLeg: null, insertUnit: 'percent', mapInsert: null };
+let csrfToken;
 let map, stopLayer, campLayer, lineLayer, toastTimer, dragId, placeRequest = 0, campRequest = 0, routeTimer, routeRequest = 0, routeController, queuedRouteKey;
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const clone = value => structuredClone(value);
@@ -12,12 +13,30 @@ const pointKey = () => routeSignature(state.trip);
 const validRoute = () => state.route && state.routeKey === pointKey() ? state.route : null;
 
 async function api(path, options = {}) {
-  const response = await fetch(path, { ...options, headers: { ...(options.body ? {'Content-Type':'application/json'} : {}), ...options.headers } });
+  // Reauthentication in another tab rotates the session and its antiforgery identity.
+  // Fetch a current token before writes so the original tab can save its unsaved edits.
+  if (options.method && options.method !== 'GET') {
+    const check = await fetch('/api/auth/session',{cache:'no-store'});
+    if (!check.ok) throw new Error('Could not verify your session. Try again shortly.');
+    const session = await check.json();
+    if (!session.authenticated) {
+      $('session-expired').hidden = false;
+      throw new Error('Your session expired. Sign in again to continue. Your unsaved edits remain in this tab.');
+    }
+    csrfToken = session.csrfToken;
+  }
+  const response = await fetch(path, { ...options, headers: { ...(options.body ? {'Content-Type':'application/json'} : {}), ...(options.method && options.method !== 'GET' ? {'X-CSRF-TOKEN':csrfToken ?? ''} : {}), ...options.headers } });
+  if (response.status === 401) {
+    $('session-expired').hidden = false;
+    notify('Your session expired. Sign in again to continue. Unsaved changes remain in this tab.',true);
+    throw new Error('Your session expired. Sign in again and reload this page.');
+  }
   if (!response.ok) {
     let detail = response.status === 429 ? 'Too many searches. Please wait a minute and try again.' : `Request failed (${response.status}).`;
     try { const body = await response.json(); detail = body.detail || body.title || detail; } catch { /* Empty error response. */ }
     const error = new Error(detail); error.status = response.status; throw error;
   }
+  $('session-expired').hidden = true;
   return response.status === 204 ? null : response.json();
 }
 function notify(message, error = false) {
@@ -29,7 +48,7 @@ function renderSave() {
   $('save-state').textContent = state.busy ? 'Saving…' : state.dirty ? 'Unsaved changes' : 'All changes saved';
   $('save-state').classList.toggle('dirty', state.dirty);
   $('save-trip').disabled = !state.dirty || state.busy;
-  for (const id of ['trip-settings','new-trip','first-trip']) $(id).disabled = state.busy;
+  for (const id of ['trip-settings','new-trip','first-trip','sign-out']) $(id).disabled = state.busy;
 }
 function canLeave() { return !state.dirty || confirm('You have unsaved changes. Discard them?'); }
 async function busy(action) {
@@ -484,6 +503,10 @@ $('place-form').addEventListener('submit', async e => {
   finally { if (token === placeRequest) button.disabled = false; }
 });
 $('manual-form').addEventListener('submit', e => { e.preventDefault(); addPlace({name:$('manual-name').value.trim(),latitude:Number($('manual-lat').value),longitude:Number($('manual-lon').value)}); e.target.reset(); });
+$('sign-out').addEventListener('click',async () => {
+  if (state.busy || !canLeave()) return;
+  await busy(async () => { await api('/api/auth/logout',{method:'POST'}); state.dirty = false; location.replace('/login.html'); });
+});
 $('import-trip').addEventListener('click', () => { if (!state.busy) $('import-file').click(); });
 $('import-file').addEventListener('change', async e => {
   const file = e.target.files[0]; if (!file) return;
@@ -504,8 +527,13 @@ function initMap() {
   stopLayer = L.layerGroup().addTo(map); lineLayer = L.layerGroup().addTo(map); campLayer = L.layerGroup().addTo(map);
 }
 async function init() {
-  initMap();
   try {
+    const response = await fetch('/api/auth/session',{cache:'no-store'});
+    if (!response.ok) throw new Error('Could not verify your session.');
+    const session = await response.json();
+    if (!session.authenticated) { location.replace('/login.html'); return; }
+    csrfToken = session.csrfToken;
+    initMap();
     state.trips = await api('/api/trips'); let preferred;
     try { preferred = localStorage.getItem('roam-trip'); } catch { /* Optional. */ }
     setTrip(state.trips.find(t => t.id === preferred) ?? state.trips[0] ?? null);

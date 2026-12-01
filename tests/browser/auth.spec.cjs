@@ -1,0 +1,58 @@
+const {test,expect} = require('playwright/test');
+const {signIn,credentials} = require('./auth-helper.cjs');
+
+test('login protects pages and APIs, reports invalid credentials and supports logout',async ({page}) => {
+  await page.goto('/'); await expect(page).toHaveURL(/\/login.html$/);
+  expect((await page.request.get('/api/trips')).status()).toBe(401);
+  await page.locator('#login-username').fill(credentials.username);
+  await page.locator('#login-password').fill('incorrect-password');
+  await page.locator('#login-submit').click();
+  await expect(page.locator('#login-error')).toHaveText('Invalid username or password.');
+  await page.locator('#login-password').fill(credentials.password);
+  await page.screenshot({path:'../../TestResults/login-desktop.png',fullPage:true});
+  await page.locator('#login-submit').click();
+  await expect(page).toHaveURL(/\/$/);
+  await expect(page.locator('#new-trip')).toBeVisible();
+  await page.locator('#new-trip').click(); await page.locator('#trip-name').fill('Private adventure');
+  await page.locator('#trip-form').getByRole('button',{name:'Save trip',exact:true}).click();
+  await expect(page.locator('#trip-title')).toHaveText('Private adventure');
+  await page.locator('#sign-out').click();
+  await expect(page).toHaveURL(/\/login.html$/);
+  expect((await page.request.get('/api/trips')).status()).toBe(401);
+  await page.goto('/index.html'); await expect(page).toHaveURL(/\/login.html$/);
+  await page.setViewportSize({width:390,height:844});
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await page.screenshot({path:'../../TestResults/login-mobile.png',fullPage:true});
+});
+test('browser session cannot write without an antiforgery token',async ({page}) => {
+  await signIn(page.request);
+  const before = await (await page.request.get('/api/trips')).json();
+  const response = await page.request.post('/api/trips',{data:{name:'Forged write'}});
+  expect(response.status()).toBe(400);
+  const after = await (await page.request.get('/api/trips')).json();
+  expect(after.length).toBe(before.length);
+});
+test('expired session preserves unsaved edits and offers a sign-in link',async ({page}) => {
+  await signIn(page.request); await page.goto('/');
+  await page.locator('#new-trip').click(); await page.locator('#trip-name').fill('Session expiry test');
+  await page.locator('#trip-form').getByRole('button',{name:'Save trip',exact:true}).click();
+  await expect(page.locator('#trip-title')).toHaveText('Session expiry test');
+  await page.locator('#trip-notes').fill('Keep this unsaved scenic detour');
+  const session = await (await page.request.get('/api/auth/session')).json();
+  expect((await page.request.post('/api/auth/logout',{headers:{'X-CSRF-TOKEN':session.csrfToken}})).status()).toBe(204);
+  await page.locator('#save-trip').click();
+  await expect(page.locator('#session-expired')).toBeVisible();
+  await expect(page.locator('#session-expired a')).toHaveAttribute('href','/login.html');
+  await expect(page.locator('#trip-notes')).toHaveValue('Keep this unsaved scenic detour');
+  const popupPromise = page.waitForEvent('popup');
+  await page.locator('#session-expired a').click();
+  const login = await popupPromise;
+  await login.locator('#login-username').fill(credentials.username);
+  await login.locator('#login-password').fill(credentials.password);
+  await login.locator('#login-submit').click(); await expect(login).toHaveURL(/\/$/);
+  await page.locator('#save-trip').click();
+  await expect(page.locator('#save-state')).toHaveText('All changes saved');
+  await expect(page.locator('#session-expired')).toBeHidden();
+  await login.close(); await page.reload();
+  await expect(page.locator('#trip-notes')).toHaveValue('Keep this unsaved scenic detour');
+});

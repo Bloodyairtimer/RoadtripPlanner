@@ -5,6 +5,7 @@ module.exports = defineConfig({
     launchOptions:process.env.ROADTRIP_BROWSER_EXECUTABLE ? {executablePath:process.env.ROADTRIP_BROWSER_EXECUTABLE,args:['--no-sandbox','--disable-dev-shm-usage','--disable-gpu','--no-zygote','--use-gl=angle','--use-angle=swiftshader']} : {}},
   webServer:process.env.ROADTRIP_TEST_URL ? undefined : {
     command:'dotnet run --project ../../src/RoadtripPlanner --no-build -c Release -- --urls http://127.0.0.1:5187 --Data:Directory=../../TestResults/browser-data',
+    env:{Auth__Username:'roam-test',Auth__Password:'test-only-roadtrip-password'},
     url:'http://127.0.0.1:5187/health',reuseExistingServer:false,timeout:30000
   }
 });

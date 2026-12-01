@@ -9,6 +9,10 @@ services:
     restart: unless-stopped
     environment:
       Data__Directory: /data
+      Auth__Username: ${ROAM_USERNAME:-admin}
+      Auth__Password: ${ROAM_PASSWORD:?Set ROAM_PASSWORD (12-128 characters) in your local .env file}
+      Auth__SecureCookies: ${ROAM_SECURE_COOKIES:-false}
+      Auth__TrustedProxy: ${ROAM_TRUSTED_PROXY:-}
       TomTom__ApiKey: ${TOMTOM_API_KEY:-}
       TomTom__MonthlyRequestLimit: ${TOMTOM_MONTHLY_REQUEST_LIMIT:-1000}
 volumes:

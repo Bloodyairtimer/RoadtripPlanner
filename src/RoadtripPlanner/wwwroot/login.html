@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#00aeb5"><meta name="referrer" content="no-referrer">
+  <title>Sign in · Roam</title>
+  <link rel="stylesheet" href="/app.css"><script type="module" src="/login.js"></script>
+</head>
+<body class="login-page">
+  <main class="login-card">
+    <img class="login-logo" src="/assets/roam-adventure.png" alt="Roam campervan, surfboards and palms" width="180" height="180">
+    <span class="eyebrow">YOUR NEXT ADVENTURE STARTS HERE</span>
+    <h1>Welcome back to roam<span class="brand-dot">.</span></h1>
+    <p class="muted">Sign in to plan your next road story.</p>
+    <form id="login-form">
+      <label for="login-username">Username</label><input id="login-username" autocomplete="username" maxlength="80" required autofocus>
+      <label for="login-password">Password</label><input id="login-password" type="password" autocomplete="current-password" maxlength="128" required>
+      <p id="login-error" class="login-error" role="alert" hidden></p>
+      <button id="login-submit" class="primary" type="submit" disabled>Sign in →</button>
+    </form>
+    <p class="muted login-footnote">Your trips, waiting for you.</p>
+  </main>
+</body>
+</html>

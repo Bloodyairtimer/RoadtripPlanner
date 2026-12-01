@@ -17,11 +17,13 @@
     <nav id="trip-list" aria-label="Your trips"></nav>
     <button class="new-trip" id="new-trip">+ <span>New roadtrip</span></button>
     <div class="sidebar-bottom"><button class="text-button" id="import-trip">↥ Import a trip</button><input id="import-file" type="file" accept=".json,application/json" hidden>
+      <button class="text-button" id="sign-out">Sign out</button>
       <div class="local-badge"><span></span> Your plans, saved locally</div>
       <p>Made for the scenic route.</p>
     </div>
   </aside>
   <main>
+    <div id="session-expired" class="session-expired" role="alert" hidden>Your session expired. <a href="/login.html" target="_blank" rel="noopener">Sign in again</a>, then retry saving in this tab to keep your unsaved edits.</div>
     <header class="topbar"><div><span class="eyebrow">THE OPEN ROAD IS CALLING</span><h1 id="trip-title">Your next adventure</h1></div>
       <div class="header-actions" id="header-actions" hidden><span id="save-state" role="status">All changes saved</span><button id="save-trip" class="primary" disabled>Save changes</button><button id="trip-settings" class="icon-button" aria-label="Trip settings" title="Trip settings">⚙</button></div>
     </header>

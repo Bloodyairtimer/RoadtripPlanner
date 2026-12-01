@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using RoadtripPlanner;
 using Xunit;
 
@@ -329,12 +330,39 @@ internal sealed class PlannerFactory : WebApplicationFactory<Program>
 {
     private readonly string directory;
     private readonly bool ownsDirectory;
-    public PlannerFactory(string? directory = null)
+    private readonly TimeProvider? clock;
+    public PlannerFactory(string? directory = null, TimeProvider? clock = null)
     {
+        this.clock = clock;
         ownsDirectory = directory is null;
         this.directory = directory ?? Path.Combine(Path.GetTempPath(),Guid.NewGuid().ToString());
     }
-    protected override void ConfigureWebHost(IWebHostBuilder builder) => builder.UseSetting("Data:Directory",directory);
+    public const string Username = "roam-test";
+    public const string Password = "test-only-roadtrip-password";
+    public HttpClient AnonymousClient() => base.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
+    public new HttpClient CreateClient()
+    {
+        var client = AnonymousClient();
+        Authenticate(client).GetAwaiter().GetResult(); return client;
+    }
+    public static async Task<string> RefreshCsrf(HttpClient client)
+    {
+        var session = await client.GetFromJsonAsync<JsonElement>("/api/auth/session");
+        var token = session.GetProperty("csrfToken").GetString()!;
+        client.DefaultRequestHeaders.Remove("X-CSRF-TOKEN"); client.DefaultRequestHeaders.Add("X-CSRF-TOKEN",token);
+        return token;
+    }
+    public static async Task<HttpResponseMessage> Authenticate(HttpClient client)
+    {
+        await RefreshCsrf(client);
+        var response = await client.PostAsJsonAsync("/api/auth/login",new { username = Username,password = Password });
+        response.EnsureSuccessStatusCode(); await RefreshCsrf(client); return response;
+    }
+    protected override void ConfigureWebHost(IWebHostBuilder builder)
+    {
+        builder.UseSetting("Data:Directory",directory).UseSetting("Auth:Username",Username).UseSetting("Auth:Password",Password);
+        if (clock is not null) builder.ConfigureServices(services=>services.AddSingleton<TimeProvider>(clock));
+    }
     protected override void Dispose(bool disposing)
     {
         base.Dispose(disposing);

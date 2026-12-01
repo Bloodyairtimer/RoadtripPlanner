@@ -1,4 +1,13 @@
 const {test,expect} = require('playwright/test');
+const {signIn} = require('./auth-helper.cjs');
+let sessionCookies;
+test.beforeAll(async ({browser}) => {
+  const context = await browser.newContext();
+  await signIn(context.request);
+  sessionCookies = (await context.storageState()).cookies;
+  await context.close();
+});
+test.beforeEach(async ({context}) => context.addCookies(sessionCookies));
 const places = {
   Ermelo:{name:'Ermelo',description:'Ermelo, Netherlands',latitude:52.3,longitude:5.6},
   Nice:{name:'Nice',description:'Nice, France',latitude:43.7,longitude:7.27},

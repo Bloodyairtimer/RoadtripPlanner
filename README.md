@@ -1,6 +1,6 @@
 # Roam — Roadtrip Planner
 
-A self-hosted roadtrip planner built with **ASP.NET Core / .NET 10**, a responsive JavaScript interface and Leaflet maps. Plan several trips, change the route freely, and discover campings or camper/caravan sites near each stop. Standard car routes and campsite discovery work without an API key. Optional TomTom camper routing requires your own TomTom API key.
+A self-hosted roadtrip planner built with **ASP.NET Core / .NET 10**, a responsive JavaScript interface and Leaflet maps. Sign in with your local account, plan several trips, change the route freely, and discover campings or camper/caravan sites near each stop. Standard car routes and campsite discovery work without an API key. Optional TomTom camper routing requires your own TomTom API key.
 
 ## Run with Docker
 
@@ -9,20 +9,24 @@ Install Docker Engine with Compose (or Docker Desktop), then:
 ```bash
 git clone https://github.com/Bloodyairtimer/RoadtripPlanner.git
 cd RoadtripPlanner
+cp .env.example .env
+# Edit .env: set ROAM_USERNAME and your own ROAM_PASSWORD (12–128 characters).
 docker compose up --build -d
 ```
 
-If using a source ZIP, extract it and run `docker compose up --build -d` from the folder containing `compose.yaml`.
+For an existing installation, add ROAM_USERNAME and ROAM_PASSWORD to your existing .env file before updating; do not overwrite your TomTom key or port settings. There is no built-in/default password.
+
+If using a source ZIP, extract it, configure .env as above, and run `docker compose up --build -d` from the folder containing `compose.yaml`.
 
 Open **http://localhost:8088**. Trips persist in the `trips` Docker volume across container restarts, rebuilds and `docker compose down`. `docker compose down -v` deletes the volume and your trips.
 
 The Docker host port defaults to **8088**; the container listens on **8080**. To choose another host port, set `ROADTRIP_PORT` in your environment or create a `.env` file beside `compose.yaml` containing, for example, `ROADTRIP_PORT=8090`. Apply changes with `docker compose up -d`.
 
-Alternatively, build and run the image directly:
+Alternatively, export Auth__Username and Auth__Password in your shell and build/run the image directly (Compose maps ROAM_* variables for you; a direct Docker run needs Auth__*):
 
 ```bash
 docker build -t roadtrip-planner .
-docker run -d --name roadtrip-planner -p 127.0.0.1:8088:8080 -v roadtrip-data:/data roadtrip-planner
+docker run -d --name roadtrip-planner -p 127.0.0.1:8088:8080 -v roadtrip-data:/data -e Auth__Username -e Auth__Password roadtrip-planner
 ```
 
 The runtime uses the non-root `app` user. For bind mounts instead of named volumes, ensure the directory is writable by the image's app user (UID 1654). Run **one instance per data directory**.
@@ -75,6 +79,7 @@ Install the .NET 10 SDK. No Node build step or database is needed.
 
 ```bash
 dotnet restore RoadtripPlanner.slnx
+# Configure Auth__Username and Auth__Password in your environment first.
 dotnet run --project src/RoadtripPlanner --urls http://localhost:8080
 ```
 
@@ -85,7 +90,7 @@ dotnet build RoadtripPlanner.slnx -c Release
 dotnet test RoadtripPlanner.slnx -c Release
 ```
 
-The 50 backend tests cover trip CRUD, multiple trips, endpoint persistence, persisted stop order/nights/campsites across application restarts, concurrent edit conflicts, optional date persistence and date range validation, cross-origin writes, geocoding, campsite provider failover/cache, Park4Night parsing/category filtering/radius handling, conservative duplicate merging, metadata persistence, per-leg routing and road midpoints. Seventeen Node tests cover endpoint order, intermediate stop insertion, route invalidation, duration formatting and road positions by kilometres/percentage (including bends, invalid ranges and date-line crossing). Eight Playwright browser flows cover planning, campsite selection, persistence, responsive layout, search errors, source filters, saved Park4Night selections, custom-distance stop insertion and campsite searches around the chosen route point. Provider tests use fixtures; they do not depend on live public services. GitHub Actions builds and tests every push/PR, runs the browser flows, builds the Docker image, and smoke-tests HTTP access and persistence through a container restart.
+The 71 backend tests cover authentication/authorization, CSRF, invalid credentials, login throttling, server-side logout revocation, absolute session expiry, secure cookies, configuration validation, trip CRUD, multiple trips, endpoint persistence, persisted stop order/nights/campsites across application restarts, concurrent edit conflicts, optional date persistence and date range validation, cross-origin writes, geocoding, campsite provider failover/cache, Park4Night parsing/category filtering/radius handling, conservative duplicate merging, metadata persistence, per-leg routing and road midpoints. Seventeen Node tests cover endpoint order, intermediate stop insertion, route invalidation, duration formatting and road positions by kilometres/percentage (including bends, invalid ranges and date-line crossing). Eleven Playwright browser flows cover login/logout, anonymous access, expired-session edits, planning, campsite selection, persistence, responsive layout, search errors, source filters, saved Park4Night selections, custom-distance stop insertion and campsite searches around the chosen route point. Provider tests use fixtures; they do not depend on live public services. GitHub Actions builds and tests every push/PR, runs the browser flows, builds the Docker image, and smoke-tests HTTP access and persistence through a container restart.
 
 ```bash
 node --test tests/frontend/*.test.mjs
@@ -137,7 +142,21 @@ URLs must expose the same Nominatim, Overpass or OSRM-compatible API respectivel
 
 ## Access
 
-Compose binds to `127.0.0.1` by default. This is a trusted local app with **no login**: anyone with access can read/edit/delete trips. For trusted LAN access, change the port binding to `${ROADTRIP_PORT:-8088}:8080`, restrict it with your firewall, and use `http://YOUR-SERVER-IP:8088`. Do not expose it publicly without authentication and HTTPS at a reverse proxy. Cross-origin browser writes are rejected; normal API requests can be made from local scripts. `GET /health` provides a simple liveness check.
+Compose binds to `127.0.0.1` by default. Roam requires one configured local account; all trips are shared behind that account. There is no registration, default password, email recovery or per-user trip separation. Existing trip files remain unchanged. Set these values in your private `.env`:
+
+```dotenv
+ROAM_USERNAME=admin
+ROAM_PASSWORD='replace-this-with-your-own-long-password'
+ROAM_SECURE_COOKIES=false
+```
+
+Choose a unique 12–128-character password. The username is case-sensitive; passwords are not trimmed. The application refuses startup without valid credentials. `.env` is ignored by git and Docker builds. The password stays in your local environment configuration; the server hashes it with ASP.NET Core Identity's salted PBKDF2 hasher for verification and never returns it to the browser or writes it to trip JSON. Keep the environment file private.
+
+Sessions use an HttpOnly, SameSite=Strict cookie carrying an encrypted reference to a server-side ticket. They expire absolutely after eight hours (no sliding extension), are revoked on logout, and are invalid after an application/container restart. Sessions are not stored in localStorage. Data Protection keys and tickets are ephemeral; no extra persistent authentication database is needed. Changing/resetting credentials means editing `.env` and recreating the container with `docker compose up -d`; trips remain in the data volume. Sign out asks about unsaved edits. If a session expires during editing, an in-page sign-in link lets you sign in in a new tab and retry saving the original edits.
+
+Direct access to `/` or `/index.html` redirects unauthenticated visitors to `/login.html`. All trip, search and routing APIs require a session; anonymous calls return 401 before reaching a provider or the trip store. Login assets and `/health` remain public. Auth/session responses and planner HTML are marked `Cache-Control: no-store`. State-changing API calls, including login/logout, require an ASP.NET antiforgery token in `X-CSRF-TOKEN`; cross-origin writes are also rejected. Scripts must keep a cookie jar, fetch `/api/auth/session` for a token, sign in with JSON at `/api/auth/login`, then fetch a fresh session/token before writing. Login is limited to ten attempts per minute across this single-account installation, with generic failure messages.
+
+For trusted LAN access, change the port binding to `${ROADTRIP_PORT:-8088}:8080`, restrict it with your firewall, and use `http://YOUR-SERVER-IP:8088`. HTTP does not encrypt credentials or trip data: use HTTPS when accessed beyond a trusted local connection. Cookies become Secure automatically on direct HTTPS requests. For an HTTPS reverse proxy, set `ROAM_SECURE_COOKIES=true` and `ROAM_TRUSTED_PROXY` to the proxy's actual IP address, preserve the original Host header and forward the scheme with `X-Forwarded-Proto`. Only explicitly trusted proxies (plus framework loopback defaults) can supply forwarded information; untrusted headers do not change the scheme/IP. Direct .NET/image deployments use `Auth__Username`, `Auth__Password`, `Auth__SecureCookies` and `Auth__TrustedProxy` instead of Compose's ROAM_* names.
 
 The travel emblem in `wwwroot/assets/roam-adventure.png` was generated for this project: campervan, surfboards, palm, sea, mountains and sun on a transparent background.
 
