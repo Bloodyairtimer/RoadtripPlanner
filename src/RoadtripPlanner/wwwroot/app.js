@@ -1,7 +1,7 @@
-import {routeNodes, routeSignature, insertionIndex, formatDriving, campsiteSources, campsiteType, matchesCampsite, defaultCamperProfile, pointAlongLeg} from './planner.mjs';
+import {routeNodes, routeSignature, insertionIndex, formatDriving, campsiteSources, campsiteType, matchesCampsite, defaultCamperProfile, pointAlongLeg, ferryForLeg, ferryRouteLegs, pruneFerries, itineraryPlan} from './planner.mjs';
 const $ = id => document.getElementById(id);
 const state = { trips: [], trip: null, selected: null, selectedLeg: null, dirty: false, busy: false, camps: [], campStop: null, route: null, routeKey: null, routing: false, routeError: null, campWarnings: [], campError: null, campLoading: false, placeTarget: null, insertLeg: null, insertUnit: 'percent', mapInsert: null };
-let csrfToken;
+let csrfToken, ferryIndex;
 let map, stopLayer, campLayer, lineLayer, toastTimer, dragId, placeRequest = 0, campRequest = 0, routeTimer, routeRequest = 0, routeController, queuedRouteKey;
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const clone = value => structuredClone(value);
@@ -43,7 +43,7 @@ function notify(message, error = false) {
   clearTimeout(toastTimer); $('toast').textContent = message; $('toast').classList.toggle('error', error); $('toast').hidden = false;
   toastTimer = setTimeout(() => $('toast').hidden = true, error ? 10000 : 4500);
 }
-function dirty() { state.dirty = true; renderSave(); renderSummary(); scheduleRoute(); }
+function dirty() { if (state.trip && pruneFerries(state.trip)) notify('A ferry was removed because its ports are no longer consecutive. Add it again between the intended ports.',true); state.dirty = true; renderSave(); renderSummary(); scheduleRoute(); }
 function renderSave() {
   $('save-state').textContent = state.busy ? 'Saving…' : state.dirty ? 'Unsaved changes' : 'All changes saved';
   $('save-state').classList.toggle('dirty', state.dirty);
@@ -61,12 +61,12 @@ async function busy(action) {
 }
 function renderSidebar() {
   $('trip-count').textContent = state.trips.length;
-  $('trip-list').innerHTML = state.trips.map(t => `<button class="trip-link ${t.id === state.trip?.id ? 'active' : ''}" data-trip="${t.id}" ${t.id === state.trip?.id ? 'aria-current="page"' : ''}><span class="trip-icon">⌁</span><span class="trip-copy"><strong>${esc(t.name)}</strong><small>${t.stops.length} stops · ${t.stops.reduce((n,s) => n + s.nights, 0)} nights</small></span></button>`).join('');
+  $('trip-list').innerHTML = state.trips.map(t => `<button class="trip-link ${t.id === state.trip?.id ? 'active' : ''}" data-trip="${t.id}" ${t.id === state.trip?.id ? 'aria-current="page"' : ''}><span class="trip-icon">⌁</span><span class="trip-copy"><strong>${esc(t.name)}</strong><small>${t.stops.length} stops · ${t.stops.reduce((n,s) => n + s.nights, 0) + itineraryPlan(t).overnight} nights</small></span></button>`).join('');
   $('trip-list').querySelectorAll('[data-trip]').forEach(button => button.addEventListener('click', () => selectTrip(button.dataset.trip)));
 }
 function setTrip(trip) {
   clearTimeout(routeTimer); routeController?.abort(); queuedRouteKey = null; state.routing = false; state.routeError = null; state.mapInsert = null; state.selectedLeg = null;
-  state.trip = trip ? {startLocation:null,endLocation:null,...clone(trip)} : null; state.dirty = false; state.route = null; state.routeKey = null; state.camps = []; state.selected = trip?.stops[0]?.id ?? null;
+  state.trip = trip ? {startLocation:null,endLocation:null,ferries:[],...clone(trip)} : null; state.dirty = false; state.route = null; state.routeKey = null; state.camps = []; state.selected = trip?.stops[0]?.id ?? null;
   render(); renderMap(true); scheduleRoute();
   try { if (trip) localStorage.setItem('roam-trip', trip.id); else localStorage.removeItem('roam-trip'); } catch { /* Browser storage is optional. */ }
 }
@@ -90,19 +90,26 @@ function renderEndpoints() {
 }
 function renderSummary() {
   if (!state.trip) return;
-  const t = state.trip, nights = t.stops.reduce((n,s) => n + Number(s.nights || 0), 0), count = routeNodes(t).length, route = validRoute();
-  $('summary-stops').textContent = t.stops.length; $('summary-nights').textContent = nights;
+  const t = state.trip, plan = itineraryPlan(t,validRoute()), nights = t.stops.reduce((n,s) => n + Number(s.nights || 0), 0), count = routeNodes(t).length, route = validRoute();
+  $('summary-stops').textContent = t.stops.length; $('summary-nights').textContent = nights + plan.overnight;
   $('summary-date').textContent = t.startDate ? dateLabel(dateAt(t.startDate, 0)) : 'Start date to be decided';
-  $('summary-end').textContent = t.endDate ? `Until ${dateLabel(dateAt(t.endDate, 0))}` : t.startDate ? `Estimated finish ${dateLabel(dateAt(t.startDate, nights))}` : "Go whenever you're ready";
+  $('summary-end').textContent = t.endDate ? `Until ${dateLabel(dateAt(t.endDate, 0))}` : t.startDate ? `Estimated finish ${new Intl.DateTimeFormat(undefined,{dateStyle:'medium'}).format(plan.finish)}` : "Go whenever you're ready";
   $('calculate-route').disabled = count < 2 || state.routing;
   $('calculate-route').textContent = state.routing ? 'Routing…' : 'Update route';
   $('summary-distance').textContent = route ? `${Math.round(route.distanceKm).toLocaleString()} km` : state.routing ? 'Calculating…' : count < 2 ? 'Your route awaits' : state.routeError ? 'Route unavailable' : 'Ready to route';
-  $('summary-duration').textContent = route ? `${formatDriving(route.durationHours)} driving · ${route.legs.length} legs` : count < 2 ? 'Set start, finish or highlights' : state.routeError ? 'Tap Update route to retry' : 'Road distances between every stop';
-  $('route-note').textContent = route ? `${t.camper ? `TomTom camper route · speed ceiling ${t.camper.maxSpeedKmh} km/h. Dimensions and weight applied where restriction data is available.` : 'OSRM standard car route · camper dimensions and speed ceiling are not applied.'} Routes favour driving time; estimates exclude breaks and live traffic. Check current road signs and restrictions.` : state.routeError ?? 'Routes update automatically as you add or move places. Dotted lines are only a preview, not driving distances.';
+  $('summary-duration').textContent = route ? `${formatDriving(route.durationHours)} driving${ferryRouteLegs(t).length ? ` · ${formatDriving(route.ferryHours ?? 0)} sailing · ${formatDriving(route.checkInHours ?? 0)} check-in${route.unscheduledFerries ? ' · ferry times missing' : ''}` : ` · ${route.legs.length} legs`}` : count < 2 ? 'Set start, finish or highlights' : state.routeError ? 'Tap Update route to retry' : 'Road distances between every stop';
+  $('route-note').textContent = route ? `${route.legs.every(l => l.mode === 'ferry') ? 'Ferry itinerary.' : t.camper ? `TomTom camper route · speed ceiling ${t.camper.maxSpeedKmh} km/h. Dimensions and weight applied where restriction data is available.` : 'OSRM standard car route · camper dimensions and speed ceiling are not applied.'} Routes favour driving time; estimates exclude breaks and live traffic. Check current road signs and restrictions.${ferryRouteLegs(t).length ? ` Ferry lines are indicative; sailing distance is excluded from kilometres. Travel time incl. check-in: ${formatDriving(route.durationHours+(route.ferryHours ?? 0)+(route.checkInHours ?? 0))}${route.unscheduledFerries ? ' (incomplete: add ferry times)' : ''}. Stop dates include scheduled nights on board. Check your booking for port and check-in details.` : ''}` : state.routeError ?? 'Routes update automatically as you add or move places. Dotted lines are only a preview, not driving distances.';
+  $('ferry-warnings').textContent = plan.warnings.join(' ');
+  $('ferry-warnings').hidden = !plan.warnings.length;
+}
+function legLabel(index, leg) {
+  const ferry = ferryForLeg(state.trip,index);
+  if (ferry) return `⛴ Ferry · ${ferry.departure && ferry.arrival ? formatDriving((new Date(ferry.arrival)-new Date(ferry.departure))/3600000) : 'Add times'}`;
+  return leg ? `${Math.round(leg.distanceKm).toLocaleString()} km · ${formatDriving(leg.durationHours)}` : state.routing ? 'Calculating road distance…' : 'Road distance pending';
 }
 function legMarkup(index) {
   const nodes = routeNodes(state.trip), route = validRoute(), leg = route?.legs[index];
-  return `<div class="drive-leg ${leg?.durationHours > 4 ? 'long-drive' : ''} ${state.selectedLeg === index ? 'selected-leg' : ''}" data-leg-index="${index}"><div class="leg-line"><span>⌁</span><button class="leg-focus" data-focus-leg="${index}" aria-pressed="${state.selectedLeg === index}" aria-label="Show ${esc(nodes[index].name)} to ${esc(nodes[index+1].name)} on map" ${!leg ? 'disabled' : ''}><strong class="leg-distance">${leg ? `${Math.round(leg.distanceKm).toLocaleString()} km · ${formatDriving(leg.durationHours)}` : state.routing ? 'Calculating road distance…' : 'Road distance pending'}</strong><small>${esc(nodes[index].name)} → ${esc(nodes[index+1].name)}</small></button><button data-insert-leg="${index}" class="leg-insert" title="Add a stop between ${esc(nodes[index].name)} and ${esc(nodes[index+1].name)}">+ Add a stop</button></div></div>`;
+  return `<div class="drive-leg ${leg?.durationHours > 4 ? 'long-drive' : ''} ${state.selectedLeg === index ? 'selected-leg' : ''}" data-leg-index="${index}"><div class="leg-line"><span>⌁</span><button class="leg-focus" data-focus-leg="${index}" aria-pressed="${state.selectedLeg === index}" aria-label="Show ${esc(nodes[index].name)} to ${esc(nodes[index+1].name)} on map" ${!leg ? 'disabled' : ''}><strong class="leg-distance">${esc(legLabel(index,leg))}</strong><small>${esc(nodes[index].name)} → ${esc(nodes[index+1].name)}</small></button><button data-ferry-leg="${index}" class="leg-mode" aria-label="Travel mode from ${esc(nodes[index].name)} to ${esc(nodes[index+1].name)}">${ferryForLeg(state.trip,index) ? '⛴ Ferry' : 'Driving ▾'}</button><button ${ferryForLeg(state.trip,index) ? 'disabled' : ''} data-insert-leg="${index}" class="leg-insert" title="Add a stop between ${esc(nodes[index].name)} and ${esc(nodes[index+1].name)}">+ Add a stop</button></div></div>`;
 }
 function renderLegs() {
   $('stop-list').querySelectorAll('[data-leg-index]').forEach(row => {
@@ -111,8 +118,16 @@ function renderLegs() {
     row.querySelector('[data-focus-leg]').setAttribute('aria-pressed', String(state.selectedLeg === index));
     row.querySelector('[data-focus-leg]').disabled = !leg;
     row.classList.toggle('long-drive', !!leg && leg.durationHours > 4);
-    row.querySelector('.leg-distance').textContent = leg ? `${Math.round(leg.distanceKm).toLocaleString()} km · ${formatDriving(leg.durationHours)}` : state.routing ? 'Calculating road distance…' : 'Road distance pending';
+    row.querySelector('.leg-distance').textContent = legLabel(index,leg);
   });
+}
+function renderStopDates() {
+  const plan = itineraryPlan(state.trip,validRoute());
+  for (const stop of state.trip.stops) {
+    const date = plan.arrivals[stop.id];
+    const row = [...$('stop-list').querySelectorAll('[data-stop]')].find(card => card.dataset.stop === stop.id);
+    if (row) row.querySelector('.stop-date').textContent = `${date ? new Intl.DateTimeFormat(undefined,{dateStyle:'medium'}).format(date) : 'Date to be decided'} · ${stop.nights === 0 ? 'Day visit' : `${stop.nights} night${stop.nights === 1 ? '' : 's'}`}`;
+  }
 }
 function focusLeg(index) {
   const leg = validRoute()?.legs[index];
@@ -127,14 +142,13 @@ function clearLegSelection() {
   renderLegs(); renderMap();
 }
 function renderStops() {
-  let days = 0;
+  const plan = itineraryPlan(state.trip,validRoute());
   const nodes = routeNodes(state.trip);
   let html = state.trip.startLocation ? `<div class="route-endpoint"><span class="endpoint-dot start-dot"></span><div><small>DEPARTURE</small><strong>${esc(state.trip.startLocation.name)}</strong></div></div>` : '';
   html += state.trip.stops.map((s,i) => {
-    const arrival = state.trip.startDate ? dateAt(state.trip.startDate, days) : null;
-    days += s.nights;
+    const arrival = plan.arrivals[s.id];
     const nodeIndex = nodes.findIndex(n => n.key === s.id);
-    return (nodeIndex > 0 ? legMarkup(nodeIndex-1) : '') + `<article class="stop-card ${s.id === state.selected ? 'selected' : ''}" data-stop="${s.id}"><span class="stop-number">${i+1}</span><div class="stop-top"><div><h3 tabindex="0" data-focus-stop="${s.id}">${esc(s.name)}</h3><div class="stop-date">${arrival ? esc(dateLabel(arrival)) : 'Date to be decided'} · ${s.nights === 0 ? 'Day visit' : `${s.nights} night${s.nights === 1 ? '' : 's'}`}</div></div><div class="reorder"><span class="drag-handle" draggable="true" aria-hidden="true" title="Drag to reorder">⠿</span><button data-action="edit" aria-label="Change ${esc(s.name)} location" title="Change location">✎</button><button data-action="up" aria-label="Move ${esc(s.name)} earlier" ${i === 0 ? 'disabled' : ''}>↑</button><button data-action="down" aria-label="Move ${esc(s.name)} later" ${i === state.trip.stops.length-1 ? 'disabled' : ''}>↓</button><button data-action="remove" aria-label="Remove ${esc(s.name)}">×</button></div></div><div class="stop-fields"><label class="nights-control" style="margin:0">☾ <input type="number" min="0" max="365" value="${s.nights}" data-field="nights" aria-label="Nights in ${esc(s.name)}"> nights</label><button class="camp-button" data-action="camp">♧ ${s.campsite ? 'Change campsite' : 'Find campsites'}</button></div>${s.campsite ? `<div class="selected-camp"><div><strong>♧ ${esc(s.campsite.name)}</strong><small>${s.campsite.distanceKm} km from stop · ${esc(campsiteType(s.campsite))}</small></div><button data-action="clear-camp" aria-label="Remove campsite">×</button></div>` : ''}<textarea class="stop-notes" rows="1" maxlength="5000" data-field="notes" aria-label="Notes for ${esc(s.name)}" placeholder="A little note for this stop…">${esc(s.notes)}</textarea></article>`;
+    return (nodeIndex > 0 ? legMarkup(nodeIndex-1) : '') + `<article class="stop-card ${s.id === state.selected ? 'selected' : ''}" data-stop="${s.id}"><span class="stop-number">${i+1}</span><div class="stop-top"><div><h3 tabindex="0" data-focus-stop="${s.id}">${esc(s.name)}</h3><div class="stop-date">${arrival ? esc(new Intl.DateTimeFormat(undefined,{dateStyle:'medium'}).format(arrival)) : 'Date to be decided'} · ${s.nights === 0 ? 'Day visit' : `${s.nights} night${s.nights === 1 ? '' : 's'}`}</div></div><div class="reorder"><span class="drag-handle" draggable="true" aria-hidden="true" title="Drag to reorder">⠿</span><button data-action="edit" aria-label="Change ${esc(s.name)} location" title="Change location">✎</button><button data-action="up" aria-label="Move ${esc(s.name)} earlier" ${i === 0 ? 'disabled' : ''}>↑</button><button data-action="down" aria-label="Move ${esc(s.name)} later" ${i === state.trip.stops.length-1 ? 'disabled' : ''}>↓</button><button data-action="remove" aria-label="Remove ${esc(s.name)}">×</button></div></div><div class="stop-fields"><label class="nights-control" style="margin:0">☾ <input type="number" min="0" max="365" value="${s.nights}" data-field="nights" aria-label="Nights in ${esc(s.name)}"> nights</label><button class="camp-button" data-action="camp">♧ ${s.campsite ? 'Change campsite' : 'Find campsites'}</button></div>${s.campsite ? `<div class="selected-camp"><div><strong>♧ ${esc(s.campsite.name)}</strong><small>${s.campsite.distanceKm} km from stop · ${esc(campsiteType(s.campsite))}</small></div><button data-action="clear-camp" aria-label="Remove campsite">×</button></div>` : ''}<textarea class="stop-notes" rows="1" maxlength="5000" data-field="notes" aria-label="Notes for ${esc(s.name)}" placeholder="A little note for this stop…">${esc(s.notes)}</textarea></article>`;
   }).join('');
   if (state.trip.endLocation) {
     if (nodes.length > 1) html += legMarkup(nodes.length-2);
@@ -143,6 +157,7 @@ function renderStops() {
   if (!state.trip.stops.length) html += '<div class="empty-stops">Start with the highlights.<br>Add the places you want to see, then refine the journey with stops between them.</div>';
   $('stop-list').innerHTML = html;
   $('stop-list').querySelectorAll('[data-focus-leg]').forEach(b => b.addEventListener('click', () => focusLeg(Number(b.dataset.focusLeg))));
+  $('stop-list').querySelectorAll('[data-ferry-leg]').forEach(b => b.addEventListener('click', () => openFerry(Number(b.dataset.ferryLeg))));
   $('stop-list').querySelectorAll('[data-insert-leg]').forEach(b => b.addEventListener('click', () => openInsert(Number(b.dataset.insertLeg))));
   $('stop-list').querySelectorAll('[data-stop]').forEach(card => {
     const id = card.dataset.stop;
@@ -186,8 +201,16 @@ function openPlaceDialog(id = '', target = null) {
   $('place-query').value = id ? state.trip.stops.find(s => s.id === id).name : endpoint?.name ?? '';
   $('place-dialog').showModal(); $('place-query').focus();
 }
+function removePortFerries(key) {
+  const before = state.trip.ferries.length;
+  state.trip.ferries = state.trip.ferries.filter(f => f.fromKey !== key && f.toKey !== key);
+  return before !== state.trip.ferries.length;
+}
 function addPlace(place) {
   const editing = $('place-dialog').dataset.editStop, target = state.placeTarget;
+  const replacedKey = editing || target?.endpoint;
+  const previousPort = routeNodes(state.trip).find(n => n.key === replacedKey);
+  const removedFerry = previousPort && (previousPort.latitude !== place.latitude || previousPort.longitude !== place.longitude) ? removePortFerries(replacedKey) : false;
   if (target?.endpoint) {
     state.trip[`${target.endpoint}Location`] = {name:place.name,description:place.description ?? place.name,latitude:place.latitude,longitude:place.longitude};
     renderEndpoints();
@@ -205,10 +228,46 @@ function addPlace(place) {
   }
   state.camps = []; dirty(); renderStops(); renderMap(true);
   if ($('place-dialog').open) $('place-dialog').close();
-  notify(`${place.name} ${editing ? 'updated' : 'added'}. Your road distances will update.`);
+  notify(`${place.name} ${editing ? 'updated' : 'added'}. ${removedFerry ? 'Port location changed: add the ferry again for this location.' : 'Your road distances will update.'}`,removedFerry);
   return state.selected;
 }
+const localInputTime = value => {
+  if (!value) return '';
+  const d = new Date(value), pad = n => String(n).padStart(2,'0');
+  return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+};
+function openFerry(index) {
+  ferryIndex = index;
+  const nodes = routeNodes(state.trip), ferry = ferryForLeg(state.trip,index);
+  $('ferry-description').textContent = `${nodes[index].name} → ${nodes[index+1].name}`;
+  $('ferry-mode').value = ferry ? 'ferry' : 'driving';
+  $('ferry-departure').value = localInputTime(ferry?.departure);
+  $('ferry-arrival').value = localInputTime(ferry?.arrival);
+  $('ferry-checkin').value = ferry?.checkInMinutes ?? 60;
+  $('ferry-booking').value = ferry?.bookingReference ?? '';
+  $('ferry-timezone').textContent = `Times use your device timezone: ${Intl.DateTimeFormat().resolvedOptions().timeZone}. Convert port times if different.`;
+  $('ferry-error').textContent = '';
+  updateFerryFields(); $('ferry-dialog').showModal();
+}
+function updateFerryFields() {
+  const enabled = $('ferry-mode').value === 'ferry';
+  $('ferry-fields').hidden = !enabled;
+  $('ferry-fields').disabled = !enabled;
+}
+$('ferry-mode').addEventListener('change',updateFerryFields);
+$('ferry-form').addEventListener('submit',e => {
+  e.preventDefault();
+  const nodes = routeNodes(state.trip), fromKey = nodes[ferryIndex].key, toKey = nodes[ferryIndex+1].key;
+  const departure = $('ferry-departure').value, arrival = $('ferry-arrival').value;
+  if ($('ferry-mode').value === 'ferry' && (!!departure !== !!arrival || (departure && new Date(arrival) <= new Date(departure)))) {
+    $('ferry-error').textContent = 'Set departure and arrival, with arrival after departure, or leave both empty.'; return;
+  }
+  state.trip.ferries = state.trip.ferries.filter(f => f.fromKey !== fromKey || f.toKey !== toKey);
+  if ($('ferry-mode').value === 'ferry') state.trip.ferries.push({fromKey,toKey,departure:departure ? new Date(departure).toISOString() : null,arrival:arrival ? new Date(arrival).toISOString() : null,checkInMinutes:$('ferry-checkin').valueAsNumber,bookingReference:$('ferry-booking').value.trim()});
+  $('ferry-dialog').close(); dirty(); renderStops(); renderMap();
+});
 function openInsert(index) {
+  if (ferryForLeg(state.trip,index)) return;
   state.insertLeg = index;
   const nodes = routeNodes(state.trip), leg = validRoute()?.legs[index];
   $('insert-description').textContent = `${nodes[index].name} → ${nodes[index+1].name}${leg ? ` · ${Math.round(leg.distanceKm)} km · ${formatDriving(leg.durationHours)}` : ''}`;
@@ -324,7 +383,8 @@ function renderLegSelection() {
   if (!leg) return;
   const index = state.selectedLeg;
   $('map-leg-title').textContent = `${nodes[index].name} → ${nodes[index+1].name}`;
-  $('map-leg-distance').textContent = `${Math.round(leg.distanceKm).toLocaleString()} km · ${formatDriving(leg.durationHours)}`;
+  $('map-leg-distance').textContent = legLabel(index,leg);
+  $('map-leg-insert').hidden = !!ferryForLeg(state.trip,index);
 }
 function renderMap(fit = false) {
   renderLegSelection();
@@ -347,11 +407,11 @@ function renderMap(fit = false) {
   $('map-finish-legend').hidden = !state.trip.endLocation;
   $('map-finish-label').textContent = sharedEndpoint ? 'Return to start' : 'To finish';
   if (route) route.legs.forEach((leg,i) => {
-    const finalLeg = nodes[i+1].kind === 'end';
+    const finalLeg = nodes[i+1].kind === 'end', ferry = leg.mode === 'ferry';
     const selected = state.selectedLeg === i;
     // Dashes preserve the outward route underneath when both legs use the same road.
-    const line = L.polyline(leg.coordinates,{className:`route-leg${finalLeg ? ' route-final' : ''}${selected ? ' route-selected' : ''}`,color:selected ? '#7535bf' : finalLeg ? '#d95436' : i%2 ? '#007db3' : '#00aeb5',weight:selected ? 8 : finalLeg ? 6 : 5,dashArray:selected ? '12,6' : finalLeg ? '10,8' : null,opacity:1})
-      .bindTooltip(`${finalLeg ? sharedEndpoint ? 'Return to start: ' : 'To finish: ' : ''}${esc(nodes[i].name)} → ${esc(nodes[i+1].name)} · ${Math.round(leg.distanceKm)} km`)
+    const line = L.polyline(leg.coordinates,{className:`route-leg${ferry ? ' route-ferry' : ''}${finalLeg ? ' route-final' : ''}${selected ? ' route-selected' : ''}`,color:selected ? '#7535bf' : ferry ? '#007db3' : finalLeg ? '#d95436' : i%2 ? '#007db3' : '#00aeb5',weight:selected ? 8 : finalLeg ? 6 : 5,dashArray:selected ? '12,6' : ferry ? '3,10' : finalLeg ? '10,8' : null,opacity:1})
+      .bindTooltip(`${finalLeg ? sharedEndpoint ? 'Return to start: ' : 'To finish: ' : ''}${esc(nodes[i].name)} → ${esc(nodes[i+1].name)} · ${esc(legLabel(i,leg))}${ferry ? ' · Indicative crossing' : ''}`)
       .on('click', () => { if (!state.mapInsert) focusLeg(i); }).addTo(lineLayer);
     if (selected) line.bringToFront();
   });
@@ -415,9 +475,9 @@ async function calculateRoute(manual = true) {
   const token = ++routeRequest, key = pointKey(), tripId = state.trip.id;
   queuedRouteKey = key; state.routing = true; state.routeError = null; renderSummary(); renderLegs();
   try {
-    const result = await api('/api/route',{method:'POST',signal:routeController.signal,body:JSON.stringify({points:nodes.map(s => ({latitude:s.latitude,longitude:s.longitude})),camper:state.trip.camper ?? null})});
+    const result = await api('/api/route',{method:'POST',signal:routeController.signal,body:JSON.stringify({points:nodes.map(s => ({latitude:s.latitude,longitude:s.longitude})),camper:state.trip.camper ?? null,ferries:ferryRouteLegs(state.trip)})});
     if (token !== routeRequest || state.trip?.id !== tripId || pointKey() !== key) return;
-    state.route = result; state.routeKey = key; renderMap(); renderLegs();
+    state.route = result; state.routeKey = key; renderMap(); renderLegs(); renderStopDates();
   } catch (e) {
     if (e.name === 'AbortError' || token !== routeRequest) return;
     state.routeError = e.message;
@@ -448,7 +508,7 @@ $('camp-source').addEventListener('change', renderCampsites);
 $('camp-name-filter').addEventListener('input', renderCampsites);
 $('set-start').addEventListener('click', () => openPlaceDialog('',{endpoint:'start'}));
 $('set-end').addEventListener('click', () => openPlaceDialog('',{endpoint:'end'}));
-$('return-home').addEventListener('click', () => { if (!state.trip.startLocation) return; state.trip.endLocation = clone(state.trip.startLocation); dirty(); renderEndpoints(); renderStops(); renderMap(true); });
+$('return-home').addEventListener('click', () => { if (!state.trip.startLocation) return; if (removePortFerries('end')) notify('Finish location changed: add the ferry again for this location.',true); state.trip.endLocation = clone(state.trip.startLocation); dirty(); renderEndpoints(); renderStops(); renderMap(true); });
 $('clear-endpoints').addEventListener('click', () => { state.trip.startLocation = null; state.trip.endLocation = null; dirty(); renderEndpoints(); renderStops(); renderMap(true); });
 $('insert-midpoint').addEventListener('click', insertHalfway);
 $('insert-position-value').addEventListener('input', updateInsertPosition);

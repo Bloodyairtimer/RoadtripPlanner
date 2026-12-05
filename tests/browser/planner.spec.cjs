@@ -340,3 +340,80 @@ test('custom km and percentage stops use road position, search nearby and retain
   expect(await page.locator('#insert-dialog').evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true);
   await page.screenshot({path:'../../TestResults/custom-route-position-mobile.png',fullPage:true});
 });
+
+test('add ferry times, keep driving legs visible, save and edit on mobile',async ({page}) => {
+  const errors=[];page.on('pageerror',e => errors.push(e.message));
+  await fixtures(page);
+  let requestedFerries=[];
+  await page.route('**/api/route',r => {
+    const {points,ferries=[]}=r.request().postDataJSON();requestedFerries=ferries;
+    const legs=points.slice(1).map((p,i) => {
+      const ferry=ferries.find(f => f.index===i);
+      return {distanceKm:ferry ? 0 : 100,durationHours:ferry ? ferry.departure ? (new Date(ferry.arrival)-new Date(ferry.departure))/3600000 : 0 : 1.5,mode:ferry ? 'ferry' : 'driving',coordinates:[[points[i].latitude,points[i].longitude],[p.latitude,p.longitude]],midpoint:points[i]};
+    });
+    return r.fulfill({json:{distanceKm:legs.reduce((s,l) => s+l.distanceKm,0),durationHours:legs.filter(l => l.mode==='driving').length*1.5,ferryHours:legs.filter(l => l.mode==='ferry').reduce((s,l) => s+l.durationHours,0),checkInHours:ferries.reduce((s,f) => s+f.checkInMinutes/60,0),unscheduledFerries:ferries.filter(f => !f.departure).length,coordinates:points.map(p => [p.latitude,p.longitude]),legs}});
+  });
+  await newTrip(page);
+  await page.locator('#set-start').click();await choosePlace(page,'Ermelo');
+  await page.locator('#set-end').click();await choosePlace(page,'Ermelo');
+  // Use existing deterministic place fixtures as port coordinates; labels are editable.
+  await page.locator('#add-place').click();await choosePlace(page,'Milan');
+  await page.locator('#add-place').click();await choosePlace(page,'Nice');
+  await expect(page.locator('#summary-distance')).toHaveText('300 km');
+  await page.locator('[data-ferry-leg="1"]').click();
+  await expect(page.locator('#ferry-fields')).toBeHidden();
+  await page.locator('#ferry-mode').selectOption('ferry');
+  await page.locator('#ferry-departure').fill('2027-04-26T14:00');
+  await page.locator('#ferry-arrival').fill('2027-04-25T10:00');
+  await page.locator('#ferry-form').getByRole('button',{name:'Apply',exact:true}).click();
+  await expect(page.locator('#ferry-error')).toContainText('arrival after departure');
+  await page.locator('#ferry-arrival').fill('2027-04-27T10:00');
+  await page.locator('#ferry-fields summary').click();
+  await page.locator('#ferry-checkin').fill('90');
+  await page.locator('#ferry-booking').fill('NORWAY-123');
+  await page.locator('#ferry-form').getByRole('button',{name:'Apply',exact:true}).click();
+  await expect(page.locator('#summary-distance')).toHaveText('200 km');
+  await expect(page.locator('#summary-duration')).toContainText('20h sailing');
+  await expect(page.locator('#summary-duration')).toContainText('1h 30m check-in');
+  await expect(page.locator('.route-leg')).toHaveCount(3);
+  await expect(page.locator('.route-ferry')).toHaveCount(1);
+  await expect(page.locator('[data-insert-leg="1"]')).toBeDisabled();
+  expect(requestedFerries).toHaveLength(1);expect(requestedFerries[0].index).toBe(1);
+  await page.locator('[data-focus-leg="1"]').click();
+  await expect(page.locator('.route-leg')).toHaveCount(3);
+  await expect(page.locator('.route-selected')).toHaveCount(1);
+  await expect(page.locator('#map-leg-insert')).toBeHidden();
+  await expect(page.locator('.stop-card').last().locator('.stop-date')).toContainText('27');
+  await page.locator('#save-trip').click();await expect(page.locator('#save-state')).toHaveText('All changes saved');
+  await page.reload();
+  await expect(page.locator('#summary-distance')).toHaveText('200 km');
+  await page.setViewportSize({width:390,height:844});
+  await page.locator('[data-ferry-leg="1"]').click();
+  await expect(page.locator('#ferry-booking')).toHaveValue('NORWAY-123');
+  await expect(page.locator('#ferry-departure')).toHaveValue('2027-04-26T14:00');
+  await page.screenshot({path:'../../TestResults/ferry-mobile.png',fullPage:true});
+  expect(await page.evaluate(() => document.documentElement.scrollWidth<=window.innerWidth)).toBe(true);
+  await page.locator('#ferry-mode').selectOption('driving');
+  await page.locator('#ferry-form').getByRole('button',{name:'Apply',exact:true}).click();
+  await expect(page.locator('#summary-distance')).toHaveText('300 km');
+  await expect(page.locator('.route-ferry')).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test('ferry without schedule can be saved before booking',async ({page}) => {
+  await fixtures(page);await newTrip(page);
+  await page.locator('#set-start').click();await choosePlace(page,'Ermelo');
+  await page.locator('#set-end').click();await choosePlace(page,'Nice');
+  // Exercise the real ferry-only routing endpoint: no provider or TomTom key needed.
+  await page.unroute('**/api/route');
+  await page.locator('[data-ferry-leg="0"]').click();
+  await page.locator('#ferry-mode').selectOption('ferry');
+  await page.locator('#ferry-form').getByRole('button',{name:'Apply',exact:true}).click();
+  await expect(page.locator('#summary-distance')).toHaveText('0 km');
+  await expect(page.locator('#summary-duration')).toContainText('ferry times missing');
+  await expect(page.locator('.leg-distance')).toContainText('Add times');
+  await page.locator('#save-trip').click();await expect(page.locator('#save-state')).toHaveText('All changes saved');
+  await page.reload();
+  await expect(page.locator('#summary-distance')).toHaveText('0 km');
+  await expect(page.locator('.route-ferry')).toHaveCount(1);
+});
