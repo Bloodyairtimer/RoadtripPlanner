@@ -213,8 +213,10 @@ api.MapPost("/route", async (RouteRequest input, MapService maps, TomTomRoutingS
     if (input.Points is null || input.Points.Count is < 2 or > 102 || input.Points.Any(p => p is null || !TripValidation.ValidCoordinates(p.Latitude, p.Longitude)))
         return Results.Problem("Provide 2–102 valid route points.", statusCode: 400);
     if (TripValidation.ValidateCamper(input.Camper) is { } error) return Results.Problem(error, statusCode: 400);
-    if (input.Camper is { } camper) return Results.Ok(await tomtom.Route(input.Points, camper, ct));
-    return await maps.Route(input.Points, ct) is { } route ? Results.Ok(route) : Results.Problem("No driving route found for these stops.", statusCode: 422);
+    if (FerryRouting.Validate(input) is { } ferryError) return Results.Problem(ferryError, statusCode:400);
+    async Task<RoadRoute?> Drive(List<RoutePoint> points, CancellationToken token) => input.Camper is { } camper
+        ? await tomtom.Route(points,camper,token) : await maps.Route(points,token);
+    return await FerryRouting.Route(input,Drive,ct) is { } route ? Results.Ok(route) : Results.Problem("No driving route found for these stops.", statusCode: 422);
 }).RequireRateLimiting("routing");
 app.Run();
 

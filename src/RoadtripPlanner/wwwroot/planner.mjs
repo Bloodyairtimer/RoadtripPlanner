@@ -8,7 +8,7 @@ export function routeNodes(trip) {
   return nodes;
 }
 export function routeSignature(trip) {
-  return JSON.stringify({points:routeNodes(trip).map(p => [p.latitude,p.longitude]),camper:trip?.camper ?? null});
+  return JSON.stringify({points:routeNodes(trip).map(p => [p.latitude,p.longitude]),camper:trip?.camper ?? null,ferries:ferryRouteLegs(trip)});
 }
 export function insertionIndex(trip, legIndex) {
   const nodes = routeNodes(trip);
@@ -54,7 +54,7 @@ export function defaultCamperProfile() {
 // Locate a fraction of a leg along its full road geometry, never between cities directly.
 // Provider kilometres are mapped proportionally onto the geometry's cumulative length.
 export function pointAlongLeg(leg, amount, unit = 'percent') {
-  if (!leg || !Number.isFinite(leg.distanceKm) || leg.distanceKm <= 0
+  if (!leg || leg.mode === 'ferry' || !Number.isFinite(leg.distanceKm) || leg.distanceKm <= 0
       || !Array.isArray(leg.coordinates) || leg.coordinates.length < 2
       || leg.coordinates.some(p => !Array.isArray(p) || p.length < 2 || !Number.isFinite(p[0]) || !Number.isFinite(p[1]) || Math.abs(p[0]) > 90 || Math.abs(p[1]) > 180))
     throw new RangeError('Update the driving route first to choose a point along this leg.');
@@ -82,4 +82,45 @@ export function pointAlongLeg(leg, amount, unit = 'percent') {
     remaining -= length;
   }
   throw new RangeError('Could not locate this point on the driving route.');
+}
+
+export function ferryForLeg(trip, index) {
+  const nodes = routeNodes(trip);
+  return (trip?.ferries ?? []).find(f => f.fromKey === nodes[index]?.key && f.toKey === nodes[index+1]?.key);
+}
+export function ferryRouteLegs(trip) {
+  return routeNodes(trip).slice(1).flatMap((_,index) => {
+    const ferry = ferryForLeg(trip,index);
+    return ferry ? [{index,departure:ferry.departure,arrival:ferry.arrival,checkInMinutes:ferry.checkInMinutes}] : [];
+  });
+}
+export function pruneFerries(trip) {
+  const nodes = routeNodes(trip), pairs = new Set(nodes.slice(1).map((n,i) => `${nodes[i].key}/${n.key}`));
+  const before = trip.ferries ?? [];
+  trip.ferries = before.filter(f => pairs.has(`${f.fromKey}/${f.toKey}`));
+  return before.length - trip.ferries.length;
+}
+// Tentative dates follow overnight stays, but a scheduled boat anchors the next arrival.
+// Time comparisons are instants; display and calendar days use the user's device timezone.
+export function itineraryPlan(trip, route = null) {
+  const nodes = routeNodes(trip), arrivals = {}, warnings = [];
+  let cursor = trip?.startDate ? new Date(`${trip.startDate}T00:00:00`) : null;
+  let overnight = 0;
+  for (let i=0; i<nodes.length; i++) {
+    if (i > 0) {
+      const ferry = ferryForLeg(trip,i-1), leg = route?.legs[i-1];
+      if (ferry?.departure && ferry?.arrival) {
+        const deadline = new Date(new Date(ferry.departure).getTime() - ferry.checkInMinutes*60000);
+        if (cursor && cursor > deadline) warnings.push(`Check your ferry to ${nodes[i].name}: planned travel and nights leave too little time for check-in.`);
+        const departure = new Date(ferry.departure), arrival = new Date(ferry.arrival);
+        const dayNumber = d => Date.UTC(d.getFullYear(),d.getMonth(),d.getDate());
+        overnight += Math.max(0,Math.round((dayNumber(arrival)-dayNumber(departure))/86400000));
+        cursor = cursor && cursor > arrival ? cursor : arrival;
+      } else if (leg && cursor) cursor = new Date(cursor.getTime()+leg.durationHours*3600000);
+    }
+    if (cursor) arrivals[nodes[i].key] = new Date(cursor);
+    if (nodes[i].kind === 'stop' && cursor) cursor.setDate(cursor.getDate()+Number(nodes[i].nights || 0));
+  }
+  if (trip?.endDate && cursor && cursor > new Date(`${trip.endDate}T23:59:59`)) warnings.push('Your planned journey finishes after the trip end date.');
+  return {arrivals,finish:cursor,overnight,warnings};
 }

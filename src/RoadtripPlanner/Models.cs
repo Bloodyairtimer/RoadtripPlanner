@@ -12,6 +12,7 @@ public sealed record Trip
     public Place? EndLocation { get; init; }
     public string Notes { get; init; } = "";
     public List<Stop> Stops { get; init; } = [];
+    public List<FerryCrossing> Ferries { get; init; } = [];
     public DateTimeOffset UpdatedAt { get; init; }
 }
 
@@ -41,10 +42,14 @@ public sealed record CamperProfile
     public int WeightKg { get; init; } = 3500;
     public int MaxSpeedKmh { get; init; } = 120;
 }
-public sealed record RouteRequest(List<RoutePoint> Points, CamperProfile? Camper = null);
+// Endpoint keys are stable stop IDs (or "start" / "end"), never positional indexes.
+public sealed record FerryCrossing(string FromKey, string ToKey, DateTimeOffset? Departure = null,
+    DateTimeOffset? Arrival = null, int CheckInMinutes = 60, string BookingReference = "");
+public sealed record FerryRouteLeg(int Index, DateTimeOffset? Departure = null, DateTimeOffset? Arrival = null, int CheckInMinutes = 60);
+public sealed record RouteRequest(List<RoutePoint> Points, CamperProfile? Camper = null, List<FerryRouteLeg>? Ferries = null);
 public sealed record RoutePoint(double Latitude, double Longitude);
-public sealed record RoadRoute(double DistanceKm, double DurationHours, double[][] Coordinates, RoadLeg[] Legs, string Provider = "OSRM");
-public sealed record RoadLeg(double DistanceKm, double DurationHours, double[][] Coordinates, RoutePoint Midpoint);
+public sealed record RoadRoute(double DistanceKm, double DurationHours, double[][] Coordinates, RoadLeg[] Legs, string Provider = "OSRM", double FerryHours = 0, double CheckInHours = 0, int UnscheduledFerries = 0);
+public sealed record RoadLeg(double DistanceKm, double DurationHours, double[][] Coordinates, RoutePoint Midpoint, string Mode = "driving");
 
 public static class TripValidation
 {
@@ -64,6 +69,22 @@ public static class TripValidation
         if (trip.Stops.Any(s => s is null)) return "Stops cannot be empty.";
         if (trip.Stops.Select(s => s.Id).Distinct().Count() != trip.Stops.Count || trip.Stops.Any(s => s.Id == Guid.Empty))
             return "Each stop needs a unique ID.";
+        if (trip.Ferries is null || trip.Ferries.Count > 101 || trip.Ferries.Any(f => f is null))
+            return "A trip can have up to 101 ferry crossings.";
+        var keys = new List<string>();
+        if (trip.StartLocation is not null) keys.Add("start");
+        keys.AddRange(trip.Stops.Select(s => s.Id.ToString()));
+        if (trip.EndLocation is not null) keys.Add("end");
+        var pairs = keys.Zip(keys.Skip(1)).Select(p => (p.First, p.Second)).ToHashSet();
+        if (trip.Ferries.Any(f => !pairs.Contains((f.FromKey, f.ToKey)))
+            || trip.Ferries.Select(f => (f.FromKey,f.ToKey)).Distinct().Count() != trip.Ferries.Count)
+            return "Each ferry must connect two consecutive places, once per direction.";
+        foreach (var ferry in trip.Ferries)
+        {
+            if (ValidateFerry(ferry.Departure,ferry.Arrival,ferry.CheckInMinutes) is { } ferryError) return ferryError;
+            if (ferry.BookingReference is null || ferry.BookingReference.Length > 200)
+                return "A ferry booking reference can contain up to 200 characters.";
+        }
         foreach (var stop in trip.Stops)
         {
             if (string.IsNullOrWhiteSpace(stop.Name) || stop.Name.Length > 200) return "Each stop needs a name of 1–200 characters.";
@@ -85,6 +106,14 @@ public static class TripValidation
                         || link.Url is null || link.Url.Length > 2000 || MapService.SafeWebsite(link.Url) is null)))))
                 return "The selected campsite is invalid.";
         }
+        return null;
+    }
+
+    public static string? ValidateFerry(DateTimeOffset? departure, DateTimeOffset? arrival, int checkInMinutes)
+    {
+        if (departure.HasValue != arrival.HasValue || arrival <= departure)
+            return "Set both ferry departure and arrival, with arrival after departure, or leave both empty.";
+        if (checkInMinutes is < 0 or > 1440) return "Ferry check-in must be between 0 and 1,440 minutes.";
         return null;
     }
 
