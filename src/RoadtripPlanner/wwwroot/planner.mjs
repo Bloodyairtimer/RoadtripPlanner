@@ -8,7 +8,7 @@ export function routeNodes(trip) {
   return nodes;
 }
 export function routeSignature(trip) {
-  return JSON.stringify({points:routeNodes(trip).map(p => [p.latitude,p.longitude]),camper:trip?.camper ?? null,ferries:ferryRouteLegs(trip)});
+  return JSON.stringify({points:routeNodes(trip).map(p => [p.latitude,p.longitude]),camper:trip?.camper ?? null,ferries:ferryRouteLegs(trip),choices:routeChoiceRequests(trip)});
 }
 export function insertionIndex(trip, legIndex) {
   const nodes = routeNodes(trip);
@@ -123,4 +123,29 @@ export function itineraryPlan(trip, route = null) {
   }
   if (trip?.endDate && cursor && cursor > new Date(`${trip.endDate}T23:59:59`)) warnings.push('Your planned journey finishes after the trip end date.');
   return {arrivals,finish:cursor,overnight,warnings};
+}
+
+export function routeChoiceForLeg(trip,index) {
+  const nodes=routeNodes(trip);
+  return (trip?.legRoutes ?? []).find(c => c.fromKey===nodes[index]?.key && c.toKey===nodes[index+1]?.key);
+}
+export function routeChoiceRequests(trip) {
+  return routeNodes(trip).slice(1).flatMap((_,index) => {
+    const choice=routeChoiceForLeg(trip,index);
+    return choice ? [{index,preferences:choice.preferences}] : [];
+  });
+}
+export function pruneRouteChoices(trip) {
+  const nodes=routeNodes(trip), pairs=new Set(nodes.slice(1).map((n,i) => `${nodes[i].key}/${n.key}`));
+  const before=trip.legRoutes ?? [];
+  trip.legRoutes=before.filter(c => pairs.has(`${c.fromKey}/${c.toKey}`) && !(trip.ferries ?? []).some(f => f.fromKey===c.fromKey && f.toKey===c.toKey));
+  return before.length-trip.legRoutes.length;
+}
+export function routeEvidence(route) {
+  const sections=route?.sections;
+  return {known:Array.isArray(sections),countries:[...new Set((sections ?? []).map(s => s.countryCode).filter(Boolean))],
+    vignettes:[...new Set((sections ?? []).filter(s => s.type==='TOLL_VIGNETTE').map(s => s.countryCode).filter(Boolean))],
+    toll:(sections ?? []).some(s => s.type==='TOLL' || s.type==='TOLL_ROAD'),
+    emission:(sections ?? []).some(s => s.type==='LOW_EMISSION_ZONE'),
+    ferry:(sections ?? []).some(s => s.type==='FERRY')};
 }

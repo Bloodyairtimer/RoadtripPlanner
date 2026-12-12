@@ -39,12 +39,20 @@ if sys.argv[1] == 'create':
         'ferries': [{'index': 0, 'departure': ferry['departure'], 'arrival': ferry['arrival'], 'checkInMinutes': 90}]}, session['csrfToken'])
     assert route['distanceKm'] == 0 and route['ferryHours'] == 20 and route['checkInHours'] == 1.5
     assert route['legs'][0]['mode'] == 'ferry'
+    request('/api/trips', {'name': 'Route choice smoke test', 'stops': [], 'notes': '',
+        'startLocation': {'name': 'Home', 'description': '', 'latitude': 52, 'longitude': 5},
+        'endLocation': {'name': 'Finish', 'description': '', 'latitude': 48, 'longitude': 8},
+        'legRoutes': [{'fromKey': 'start', 'toKey': 'end', 'preferences': {'optimization': 'shortest', 'avoidTolls': True, 'alternative': 1}}]}, session['csrfToken'])
+    assert len(request('/api/travel-info')['countries']) == 6
     with open('/tmp/roam-smoke-cookie', 'w') as stream:
         stream.write(next(cookie.value for cookie in jar if cookie.name == 'Roam.Session'))
 else:
     trip = next(trip for trip in request('/api/trips') if trip['name'] == 'Container smoke test')
     assert trip['ferries'][0]['bookingReference'] == 'SMOKE-FERRY'
     assert trip['ferries'][0]['checkInMinutes'] == 90
+    choice = next(trip for trip in request('/api/trips') if trip['name'] == 'Route choice smoke test')
+    assert choice['legRoutes'][0]['preferences']['alternative'] == 1
+    assert choice['legRoutes'][0]['preferences']['avoidTolls'] is True
     with open('/tmp/roam-smoke-cookie') as stream:
         old = urllib.request.Request(base + '/api/trips', headers={'Cookie': 'Roam.Session=' + stream.read()})
     try:

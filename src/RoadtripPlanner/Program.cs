@@ -216,8 +216,21 @@ api.MapPost("/route", async (RouteRequest input, MapService maps, TomTomRoutingS
     if (FerryRouting.Validate(input) is { } ferryError) return Results.Problem(ferryError, statusCode:400);
     async Task<RoadRoute?> Drive(List<RoutePoint> points, CancellationToken token) => input.Camper is { } camper
         ? await tomtom.Route(points,camper,token) : await maps.Route(points,token);
-    return await FerryRouting.Route(input,Drive,ct) is { } route ? Results.Ok(route) : Results.Problem("No driving route found for these stops.", statusCode: 422);
+    async Task<RoadRoute?> Choose(List<RoutePoint> points, RoutePreferences preferences, CancellationToken token) => input.Camper is { } profile
+        ? await tomtom.Route(points,profile,token,preferences) : await maps.Route(points,token,preferences);
+    return await FerryRouting.Route(input,Drive,ct,Choose) is { } route ? Results.Ok(route) : Results.Problem("No driving route found for these stops.", statusCode: 422);
 }).RequireRateLimiting("routing");
+api.MapPost("/route-options", async (RouteOptionsRequest input, MapService maps, TomTomRoutingService tomtom, CancellationToken ct) =>
+{
+    if (input.Points is null || input.Points.Count != 2 || input.Points.Any(p => p is null || !TripValidation.ValidCoordinates(p.Latitude,p.Longitude)))
+        return Results.Problem("Choose exactly two valid route endpoints.",statusCode:400);
+    if (TripValidation.ValidateCamper(input.Camper) is { } error) return Results.Problem(error,statusCode:400);
+    if (TripValidation.ValidatePreferences(input.Preferences) is { } prefError) return Results.Problem(prefError,statusCode:400);
+    if (input.Camper is { } camper) return Results.Ok(await tomtom.Options(input.Points,camper,ct,input.Preferences));
+    MapService.CheckPreferences(input.Preferences ?? new());
+    return Results.Ok(await maps.Options(input.Points,ct));
+}).RequireRateLimiting("routing");
+api.MapGet("/travel-info", () => Results.Ok(TravelInformation.Catalog));
 app.Run();
 
 public partial class Program { }
