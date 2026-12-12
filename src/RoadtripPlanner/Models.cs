@@ -13,6 +13,7 @@ public sealed record Trip
     public string Notes { get; init; } = "";
     public List<Stop> Stops { get; init; } = [];
     public List<FerryCrossing> Ferries { get; init; } = [];
+    public List<LegRouteChoice> LegRoutes { get; init; } = [];
     public DateTimeOffset UpdatedAt { get; init; }
 }
 
@@ -46,9 +47,14 @@ public sealed record CamperProfile
 public sealed record FerryCrossing(string FromKey, string ToKey, DateTimeOffset? Departure = null,
     DateTimeOffset? Arrival = null, int CheckInMinutes = 60, string BookingReference = "");
 public sealed record FerryRouteLeg(int Index, DateTimeOffset? Departure = null, DateTimeOffset? Arrival = null, int CheckInMinutes = 60);
-public sealed record RouteRequest(List<RoutePoint> Points, CamperProfile? Camper = null, List<FerryRouteLeg>? Ferries = null);
+public sealed record RoutePreferences(string Optimization = "fastest", bool AvoidTolls = false, bool AvoidMotorways = false, bool AvoidFerries = false, int Alternative = 0);
+public sealed record LegRouteChoice(string FromKey, string ToKey, RoutePreferences Preferences);
+public sealed record RouteLegChoice(int Index, RoutePreferences Preferences);
+public sealed record RouteOptionsRequest(List<RoutePoint> Points, CamperProfile? Camper = null, RoutePreferences? Preferences = null);
+public sealed record RoadSection(string Type, string? CountryCode = null);
+public sealed record RouteRequest(List<RoutePoint> Points, CamperProfile? Camper = null, List<FerryRouteLeg>? Ferries = null, List<RouteLegChoice>? Choices = null);
 public sealed record RoutePoint(double Latitude, double Longitude);
-public sealed record RoadRoute(double DistanceKm, double DurationHours, double[][] Coordinates, RoadLeg[] Legs, string Provider = "OSRM", double FerryHours = 0, double CheckInHours = 0, int UnscheduledFerries = 0);
+public sealed record RoadRoute(double DistanceKm, double DurationHours, double[][] Coordinates, RoadLeg[] Legs, string Provider = "OSRM", double FerryHours = 0, double CheckInHours = 0, int UnscheduledFerries = 0, RoadSection[]? Sections = null);
 public sealed record RoadLeg(double DistanceKm, double DurationHours, double[][] Coordinates, RoutePoint Midpoint, string Mode = "driving");
 
 public static class TripValidation
@@ -79,6 +85,12 @@ public static class TripValidation
         if (trip.Ferries.Any(f => !pairs.Contains((f.FromKey, f.ToKey)))
             || trip.Ferries.Select(f => (f.FromKey,f.ToKey)).Distinct().Count() != trip.Ferries.Count)
             return "Each ferry must connect two consecutive places, once per direction.";
+        if (trip.LegRoutes is null || trip.LegRoutes.Count > 101 || trip.LegRoutes.Any(c => c is null || c.Preferences is null)
+            || trip.LegRoutes.Any(c => !pairs.Contains((c.FromKey,c.ToKey)) || trip.Ferries.Any(f => f.FromKey == c.FromKey && f.ToKey == c.ToKey))
+            || trip.LegRoutes.Select(c => (c.FromKey,c.ToKey)).Distinct().Count() != trip.LegRoutes.Count)
+            return "Route choices must connect consecutive driving stops, once per direction.";
+        foreach (var choice in trip.LegRoutes)
+            if (ValidatePreferences(choice.Preferences) is { } choiceError) return choiceError;
         foreach (var ferry in trip.Ferries)
         {
             if (ValidateFerry(ferry.Departure,ferry.Arrival,ferry.CheckInMinutes) is { } ferryError) return ferryError;
@@ -108,6 +120,10 @@ public static class TripValidation
         }
         return null;
     }
+
+    public static string? ValidatePreferences(RoutePreferences? preferences) => preferences is not null &&
+        (preferences.Optimization is not ("fastest" or "shortest") || preferences.Alternative is < 0 or > 2)
+        ? "Choose fastest or shortest and a route alternative from 0 to 2." : null;
 
     public static string? ValidateFerry(DateTimeOffset? departure, DateTimeOffset? arrival, int checkInMinutes)
     {

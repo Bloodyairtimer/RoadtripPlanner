@@ -158,32 +158,49 @@ public sealed class MapService(HttpClient http, IConfiguration config, IMemoryCa
         return results.DistinctBy(c => c.Id).OrderBy(c => c.DistanceKm).Take(150).ToArray();
     }
 
-    public async Task<RoadRoute?> Route(List<RoutePoint> points, CancellationToken ct)
+    public async Task<RoadRoute?> Route(List<RoutePoint> points, CancellationToken ct, RoutePreferences? preferences = null)
+    {
+        preferences ??= new();
+        CheckPreferences(preferences);
+        var routes = await Options(points,ct,preferences.Alternative > 0);
+        if (routes.Length == 0) return null;
+        if (preferences.Alternative >= routes.Length) throw new RoutingException("The selected alternative is no longer available. Compare routes again.",422);
+        return routes[preferences.Alternative];
+    }
+    public static void CheckPreferences(RoutePreferences preferences)
+    {
+        if (preferences.Optimization != "fastest" || preferences.AvoidTolls || preferences.AvoidMotorways || preferences.AvoidFerries)
+            throw new RoutingException("These preferences need TomTom camper routing. Standard car routing supports alternative routes only.",400);
+    }
+    public async Task<RoadRoute[]> Options(List<RoutePoint> points, CancellationToken ct, bool alternatives = true)
     {
         var coordinates = string.Join(';', points.Select(p => $"{Number(p.Longitude)},{Number(p.Latitude)}"));
-        var key = "route:stopovers:" + coordinates;
-        if (cache.TryGetValue(key, out RoadRoute? found)) return found;
+        var key = "route:stopovers:" + coordinates + ":alternatives:" + alternatives;
+        if (cache.TryGetValue(key, out RoadRoute[]? found)) return found!;
         // Stops are visits, not through-waypoints: allow departure in either direction.
-        using var json = await GetJson($"{Setting("RoutingUrl").TrimEnd('/')}/route/v1/driving/{coordinates}?overview=full&geometries=geojson&steps=true&continue_straight=false", ct);
-        if (Text(json.RootElement, "code") != "Ok") return null;
-        var route = json.RootElement.GetProperty("routes")[0];
-        var providerLegs = route.GetProperty("legs").EnumerateArray().ToArray();
-        if (providerLegs.Length != points.Count - 1) throw new HttpRequestException("The routing provider returned incomplete legs.");
-        List<RoadLeg> legs = [];
-        for (var i = 0; i < providerLegs.Length; i++)
+        using var json = await GetJson($"{Setting("RoutingUrl").TrimEnd('/')}/route/v1/driving/{coordinates}?overview=full&geometries=geojson&steps=true&continue_straight=false&alternatives={(alternatives ? "true" : "false")}", ct);
+        if (Text(json.RootElement, "code") != "Ok") return [];
+        found = json.RootElement.GetProperty("routes").EnumerateArray().Take(3).Select(route =>
         {
-            var leg = providerLegs[i];
-            var geometry = leg.GetProperty("steps").EnumerateArray()
-                .SelectMany(step => step.GetProperty("geometry").GetProperty("coordinates").EnumerateArray())
-                .Select(p => new[] { p[1].GetDouble(), p[0].GetDouble() }).ToArray();
-            if (geometry.Length == 0) geometry = [[points[i].Latitude, points[i].Longitude], [points[i + 1].Latitude, points[i + 1].Longitude]];
-            legs.Add(new RoadLeg(leg.GetProperty("distance").GetDouble() / 1000,
-                leg.GetProperty("duration").GetDouble() / 3600, geometry, Midpoint(geometry)));
-        }
-        found = new RoadRoute(route.GetProperty("distance").GetDouble() / 1000,
-            route.GetProperty("duration").GetDouble() / 3600,
-            route.GetProperty("geometry").GetProperty("coordinates").EnumerateArray().Select(p => new[] { p[1].GetDouble(), p[0].GetDouble() }).ToArray(), legs.ToArray());
+            var providerLegs = route.GetProperty("legs").EnumerateArray().ToArray();
+            if (providerLegs.Length != points.Count - 1) throw new HttpRequestException("The routing provider returned incomplete legs.");
+            List<RoadLeg> legs = [];
+            for (var i = 0; i < providerLegs.Length; i++)
+            {
+                var leg = providerLegs[i];
+                var geometry = leg.GetProperty("steps").EnumerateArray()
+                    .SelectMany(step => step.GetProperty("geometry").GetProperty("coordinates").EnumerateArray())
+                    .Select(p => new[] { p[1].GetDouble(), p[0].GetDouble() }).ToArray();
+                if (geometry.Length == 0) geometry = [[points[i].Latitude, points[i].Longitude], [points[i + 1].Latitude, points[i + 1].Longitude]];
+                legs.Add(new RoadLeg(leg.GetProperty("distance").GetDouble() / 1000,
+                    leg.GetProperty("duration").GetDouble() / 3600, geometry, Midpoint(geometry)));
+            }
+            return new RoadRoute(route.GetProperty("distance").GetDouble() / 1000,
+                route.GetProperty("duration").GetDouble() / 3600,
+                route.GetProperty("geometry").GetProperty("coordinates").EnumerateArray().Select(p => new[] { p[1].GetDouble(), p[0].GetDouble() }).ToArray(), legs.ToArray());
+        }).ToArray();
         cache.Set(key, found, TimeSpan.FromHours(6));
+        if (alternatives) cache.Set("route:stopovers:" + coordinates + ":alternatives:False",found,TimeSpan.FromHours(6));
         return found;
     }
 

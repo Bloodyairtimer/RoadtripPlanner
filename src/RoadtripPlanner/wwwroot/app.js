@@ -1,7 +1,7 @@
-import {routeNodes, routeSignature, insertionIndex, formatDriving, campsiteSources, campsiteType, matchesCampsite, defaultCamperProfile, pointAlongLeg, ferryForLeg, ferryRouteLegs, pruneFerries, itineraryPlan} from './planner.mjs';
+import {routeNodes, routeSignature, insertionIndex, formatDriving, campsiteSources, campsiteType, matchesCampsite, defaultCamperProfile, pointAlongLeg, ferryForLeg, ferryRouteLegs, pruneFerries, itineraryPlan, routeChoiceForLeg, routeChoiceRequests, pruneRouteChoices, routeEvidence} from './planner.mjs';
 const $ = id => document.getElementById(id);
 const state = { trips: [], trip: null, selected: null, selectedLeg: null, dirty: false, busy: false, camps: [], campStop: null, route: null, routeKey: null, routing: false, routeError: null, campWarnings: [], campError: null, campLoading: false, placeTarget: null, insertLeg: null, insertUnit: 'percent', mapInsert: null };
-let csrfToken, ferryIndex;
+let csrfToken, ferryIndex, choiceIndex, choiceRequest = 0, choiceController, choiceResults = [], choicePreferences, travelCatalog, manualCountry = '';
 let map, stopLayer, campLayer, lineLayer, toastTimer, dragId, placeRequest = 0, campRequest = 0, routeTimer, routeRequest = 0, routeController, queuedRouteKey;
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const clone = value => structuredClone(value);
@@ -43,7 +43,7 @@ function notify(message, error = false) {
   clearTimeout(toastTimer); $('toast').textContent = message; $('toast').classList.toggle('error', error); $('toast').hidden = false;
   toastTimer = setTimeout(() => $('toast').hidden = true, error ? 10000 : 4500);
 }
-function dirty() { if (state.trip && pruneFerries(state.trip)) notify('A ferry was removed because its ports are no longer consecutive. Add it again between the intended ports.',true); state.dirty = true; renderSave(); renderSummary(); scheduleRoute(); }
+function dirty() { if (state.trip && pruneRouteChoices(state.trip)) notify('Route choices were reset because the connected places changed.',true); if (state.trip && pruneFerries(state.trip)) notify('A ferry was removed because its ports are no longer consecutive. Add it again between the intended ports.',true); state.dirty = true; renderSave(); renderSummary(); scheduleRoute(); }
 function renderSave() {
   $('save-state').textContent = state.busy ? 'Saving…' : state.dirty ? 'Unsaved changes' : 'All changes saved';
   $('save-state').classList.toggle('dirty', state.dirty);
@@ -66,7 +66,7 @@ function renderSidebar() {
 }
 function setTrip(trip) {
   clearTimeout(routeTimer); routeController?.abort(); queuedRouteKey = null; state.routing = false; state.routeError = null; state.mapInsert = null; state.selectedLeg = null;
-  state.trip = trip ? {startLocation:null,endLocation:null,ferries:[],...clone(trip)} : null; state.dirty = false; state.route = null; state.routeKey = null; state.camps = []; state.selected = trip?.stops[0]?.id ?? null;
+  state.trip = trip ? {startLocation:null,endLocation:null,ferries:[],legRoutes:[],...clone(trip)} : null; state.dirty = false; state.route = null; state.routeKey = null; state.camps = []; state.selected = trip?.stops[0]?.id ?? null;
   render(); renderMap(true); scheduleRoute();
   try { if (trip) localStorage.setItem('roam-trip', trip.id); else localStorage.removeItem('roam-trip'); } catch { /* Browser storage is optional. */ }
 }
@@ -101,6 +101,7 @@ function renderSummary() {
   $('route-note').textContent = route ? `${route.legs.every(l => l.mode === 'ferry') ? 'Ferry itinerary.' : t.camper ? `TomTom camper route · speed ceiling ${t.camper.maxSpeedKmh} km/h. Dimensions and weight applied where restriction data is available.` : 'OSRM standard car route · camper dimensions and speed ceiling are not applied.'} Routes favour driving time; estimates exclude breaks and live traffic. Check current road signs and restrictions.${ferryRouteLegs(t).length ? ` Ferry lines are indicative; sailing distance is excluded from kilometres. Travel time incl. check-in: ${formatDriving(route.durationHours+(route.ferryHours ?? 0)+(route.checkInHours ?? 0))}${route.unscheduledFerries ? ' (incomplete: add ferry times)' : ''}. Stop dates include scheduled nights on board. Check your booking for port and check-in details.` : ''}` : state.routeError ?? 'Routes update automatically as you add or move places. Dotted lines are only a preview, not driving distances.';
   $('ferry-warnings').textContent = plan.warnings.join(' ');
   $('ferry-warnings').hidden = !plan.warnings.length;
+  renderTravelInfo();
 }
 function legLabel(index, leg) {
   const ferry = ferryForLeg(state.trip,index);
@@ -109,7 +110,7 @@ function legLabel(index, leg) {
 }
 function legMarkup(index) {
   const nodes = routeNodes(state.trip), route = validRoute(), leg = route?.legs[index];
-  return `<div class="drive-leg ${leg?.durationHours > 4 ? 'long-drive' : ''} ${state.selectedLeg === index ? 'selected-leg' : ''}" data-leg-index="${index}"><div class="leg-line"><span>⌁</span><button class="leg-focus" data-focus-leg="${index}" aria-pressed="${state.selectedLeg === index}" aria-label="Show ${esc(nodes[index].name)} to ${esc(nodes[index+1].name)} on map" ${!leg ? 'disabled' : ''}><strong class="leg-distance">${esc(legLabel(index,leg))}</strong><small>${esc(nodes[index].name)} → ${esc(nodes[index+1].name)}</small></button><button data-ferry-leg="${index}" class="leg-mode" aria-label="Travel mode from ${esc(nodes[index].name)} to ${esc(nodes[index+1].name)}">${ferryForLeg(state.trip,index) ? '⛴ Ferry' : 'Driving ▾'}</button><button ${ferryForLeg(state.trip,index) ? 'disabled' : ''} data-insert-leg="${index}" class="leg-insert" title="Add a stop between ${esc(nodes[index].name)} and ${esc(nodes[index+1].name)}">+ Add a stop</button></div></div>`;
+  return `<div class="drive-leg ${leg?.durationHours > 4 ? 'long-drive' : ''} ${state.selectedLeg === index ? 'selected-leg' : ''}" data-leg-index="${index}"><div class="leg-line"><span>⌁</span><button class="leg-focus" data-focus-leg="${index}" aria-pressed="${state.selectedLeg === index}" aria-label="Show ${esc(nodes[index].name)} to ${esc(nodes[index+1].name)} on map" ${!leg ? 'disabled' : ''}><strong class="leg-distance">${esc(legLabel(index,leg))}</strong><small>${esc(nodes[index].name)} → ${esc(nodes[index+1].name)}</small></button><button data-ferry-leg="${index}" class="leg-mode" aria-label="Travel mode from ${esc(nodes[index].name)} to ${esc(nodes[index+1].name)}">${ferryForLeg(state.trip,index) ? '⛴ Ferry' : 'Driving ▾'}</button><button data-route-choices="${index}" class="leg-mode" ${ferryForLeg(state.trip,index) ? 'hidden' : ''}>${routeChoiceForLeg(state.trip,index) ? 'Route chosen ▾' : 'Routes ▾'}</button><button ${ferryForLeg(state.trip,index) ? 'disabled' : ''} data-insert-leg="${index}" class="leg-insert" title="Add a stop between ${esc(nodes[index].name)} and ${esc(nodes[index+1].name)}">+ Add a stop</button></div></div>`;
 }
 function renderLegs() {
   $('stop-list').querySelectorAll('[data-leg-index]').forEach(row => {
@@ -157,6 +158,7 @@ function renderStops() {
   if (!state.trip.stops.length) html += '<div class="empty-stops">Start with the highlights.<br>Add the places you want to see, then refine the journey with stops between them.</div>';
   $('stop-list').innerHTML = html;
   $('stop-list').querySelectorAll('[data-focus-leg]').forEach(b => b.addEventListener('click', () => focusLeg(Number(b.dataset.focusLeg))));
+  $('stop-list').querySelectorAll('[data-route-choices]').forEach(b => b.addEventListener('click', () => openRouteChoices(Number(b.dataset.routeChoices))));
   $('stop-list').querySelectorAll('[data-ferry-leg]').forEach(b => b.addEventListener('click', () => openFerry(Number(b.dataset.ferryLeg))));
   $('stop-list').querySelectorAll('[data-insert-leg]').forEach(b => b.addEventListener('click', () => openInsert(Number(b.dataset.insertLeg))));
   $('stop-list').querySelectorAll('[data-stop]').forEach(card => {
@@ -201,16 +203,18 @@ function openPlaceDialog(id = '', target = null) {
   $('place-query').value = id ? state.trip.stops.find(s => s.id === id).name : endpoint?.name ?? '';
   $('place-dialog').showModal(); $('place-query').focus();
 }
-function removePortFerries(key) {
+function removePlaceConnections(key) {
+  const routeCount = state.trip.legRoutes.length;
+  state.trip.legRoutes = state.trip.legRoutes.filter(c => c.fromKey !== key && c.toKey !== key);
   const before = state.trip.ferries.length;
   state.trip.ferries = state.trip.ferries.filter(f => f.fromKey !== key && f.toKey !== key);
-  return before !== state.trip.ferries.length;
+  return before !== state.trip.ferries.length || routeCount !== state.trip.legRoutes.length;
 }
 function addPlace(place) {
   const editing = $('place-dialog').dataset.editStop, target = state.placeTarget;
   const replacedKey = editing || target?.endpoint;
   const previousPort = routeNodes(state.trip).find(n => n.key === replacedKey);
-  const removedFerry = previousPort && (previousPort.latitude !== place.latitude || previousPort.longitude !== place.longitude) ? removePortFerries(replacedKey) : false;
+  const removedConnection = previousPort && (previousPort.latitude !== place.latitude || previousPort.longitude !== place.longitude) ? removePlaceConnections(replacedKey) : false;
   if (target?.endpoint) {
     state.trip[`${target.endpoint}Location`] = {name:place.name,description:place.description ?? place.name,latitude:place.latitude,longitude:place.longitude};
     renderEndpoints();
@@ -228,7 +232,7 @@ function addPlace(place) {
   }
   state.camps = []; dirty(); renderStops(); renderMap(true);
   if ($('place-dialog').open) $('place-dialog').close();
-  notify(`${place.name} ${editing ? 'updated' : 'added'}. ${removedFerry ? 'Port location changed: add the ferry again for this location.' : 'Your road distances will update.'}`,removedFerry);
+  notify(`${place.name} ${editing ? 'updated' : 'added'}. ${removedConnection ? 'Location changed: route and ferry choices for this place were reset.' : 'Your road distances will update.'}`,removedConnection);
   return state.selected;
 }
 const localInputTime = value => {
@@ -266,6 +270,71 @@ $('ferry-form').addEventListener('submit',e => {
   if ($('ferry-mode').value === 'ferry') state.trip.ferries.push({fromKey,toKey,departure:departure ? new Date(departure).toISOString() : null,arrival:arrival ? new Date(arrival).toISOString() : null,checkInMinutes:$('ferry-checkin').valueAsNumber,bookingReference:$('ferry-booking').value.trim()});
   $('ferry-dialog').close(); dirty(); renderStops(); renderMap();
 });
+function currentChoicePreferences() {
+  return {optimization:$('route-optimization').value,avoidTolls:$('route-avoid-tolls').checked,avoidMotorways:$('route-avoid-motorways').checked,avoidFerries:$('route-avoid-ferries').checked,alternative:0};
+}
+function countryName(code) { return travelCatalog?.countries.find(c => c.code===code)?.name ?? code; }
+function evidenceLabel(route) {
+  const evidence=routeEvidence(route);
+  return evidence.known ? `${evidence.countries.map(countryName).join(' → ') || 'Countries not reported'}${evidence.vignettes.length ? ` · Vignette roads: ${evidence.vignettes.map(countryName).join(', ')}` : ''}${evidence.toll ? ' · Toll roads reported' : ''}${evidence.emission ? ' · Low-emission zone reported' : ''}${evidence.ferry ? ' · Ferry reported' : ''}` : 'Toll, vignette and country data unavailable';
+}
+function openRouteChoices(index) {
+  if (ferryForLeg(state.trip,index)) return;
+  choiceIndex=index;
+  const nodes=routeNodes(state.trip), preferences=routeChoiceForLeg(state.trip,index)?.preferences ?? {};
+  $('route-choices-title').textContent=`${nodes[index].name} → ${nodes[index+1].name}`;
+  $('route-optimization').value=preferences.optimization ?? 'fastest';
+  for (const [id,key] of [['tolls','avoidTolls'],['motorways','avoidMotorways'],['ferries','avoidFerries']]) $('route-avoid-'+id).checked=!!preferences[key];
+  $('route-preferences').disabled=!state.trip.camper;
+  $('route-provider-help').textContent=state.trip.camper ? 'TomTom uses your camper dimensions and speed ceiling. Avoid options are preferences, not guarantees. Shortest routes can be slow to calculate over long distances.' : 'Standard car routing offers alternatives. Preference filters and country/toll evidence need TomTom camper routing in Trip settings.';
+  $('route-results').innerHTML=''; $('route-choices-dialog').showModal(); compareRouteChoices();
+}
+async function compareRouteChoices() {
+  choiceController?.abort(); choiceController=new AbortController();
+  const token=++choiceRequest, tripId=state.trip.id, key=pointKey(), index=choiceIndex, preferences=currentChoicePreferences();
+  const nodes=routeNodes(state.trip);
+  choiceResults=[]; $('route-compare').disabled=true;
+  $('route-results').textContent='Finding route options…';
+  try {
+    const results=await api('/api/route-options',{method:'POST',signal:choiceController.signal,body:JSON.stringify({points:nodes.slice(index,index+2).map(p => ({latitude:p.latitude,longitude:p.longitude})),camper:state.trip.camper ?? null,preferences})});
+    if (token!==choiceRequest || state.trip?.id!==tripId || key!==pointKey() || !$('route-choices-dialog').open) return;
+    choiceResults=results; choicePreferences=preferences;
+    $('route-results').innerHTML=results.length ? results.map((route,i) => `<article class="route-option"><strong>${i ? `Alternative ${i}` : 'Recommended route'} · ${Math.round(route.distanceKm)} km · ${formatDriving(route.durationHours)}</strong><small>${esc(evidenceLabel(route))}</small><button class="secondary" data-use-route="${i}">Use this route</button></article>`).join('') : '<p>No routes found. Change your preferences and try again.</p>';
+    $('route-results').querySelectorAll('[data-use-route]').forEach(b => b.addEventListener('click',()=>useRouteChoice(Number(b.dataset.useRoute))));
+  } catch(e) { if(e.name!=='AbortError' && token===choiceRequest) $('route-results').textContent=e.message; }
+  finally { if(token===choiceRequest) $('route-compare').disabled=false; }
+}
+function useRouteChoice(alternative) {
+  if (!choiceResults[alternative]) return;
+  const nodes=routeNodes(state.trip), fromKey=nodes[choiceIndex].key, toKey=nodes[choiceIndex+1].key;
+  state.trip.legRoutes=state.trip.legRoutes.filter(c => c.fromKey!==fromKey || c.toKey!==toKey);
+  state.trip.legRoutes.push({fromKey,toKey,preferences:{...choicePreferences,alternative}});
+  $('route-choices-dialog').close(); dirty(); renderStops(); renderMap();
+  notify('Route selected. Save changes to keep this choice.');
+}
+$('route-choice-form').addEventListener('submit',e => {e.preventDefault();compareRouteChoices();});
+$('route-choice-form').addEventListener('change',() => { choiceController?.abort(); choiceRequest++; choiceResults=[]; $('route-results').textContent='Preferences changed. Choose Compare routes to update the options.'; $('route-compare').disabled=false; });
+$('route-reset').addEventListener('click',() => {
+  const nodes=routeNodes(state.trip);
+  state.trip.legRoutes=state.trip.legRoutes.filter(c => c.fromKey!==nodes[choiceIndex].key || c.toKey!==nodes[choiceIndex+1].key);
+  $('route-choices-dialog').close(); dirty(); renderStops(); renderMap();
+});
+$('route-choices-dialog').addEventListener('close',()=> { choiceController?.abort(); choiceRequest++; });
+$('map-leg-routes').addEventListener('click',()=>openRouteChoices(state.selectedLeg));
+function renderTravelInfo() {
+  const route=validRoute(), evidence=routeEvidence(route);
+  $('travel-evidence').textContent=!route ? 'Update your route to see reported countries and road charges.' : `${evidenceLabel(route)}. Missing flags do not prove that no charge or access restriction applies. No live prices or vignette validity check.`;
+  if (!travelCatalog) { $('travel-countries').textContent='Official guides could not load. Reload to try again.'; return; }
+  const countries=[...new Set([...evidence.countries,...(manualCountry ? [manualCountry] : [])])];
+  $('travel-manual').innerHTML='<option value="">Check a country manually…</option>'+travelCatalog.countries.map(c => `<option value="${c.code}" ${c.code===manualCountry ? 'selected' : ''}>${esc(c.name)}</option>`).join('');
+  $('travel-countries').innerHTML=countries.map(code => {
+    const guide=travelCatalog.countries.find(c => c.code===code), detected=evidence.countries.includes(code);
+    if (!guide) return `<article class="travel-card"><strong>${esc(code)}</strong><p>No country guide available. Check official road/toll and local access rules before travel.</p></article>`;
+    return `<article class="travel-card"><strong>${esc(guide.name)} · ${esc(guide.title)}</strong><small>${detected ? 'Reported on the chosen driving route' : 'Manual country check; presence on route not verified'}${evidence.vignettes.includes(code) ? ' · Vignette road reported' : ''}</small><p>${esc(guide.description)}</p><p>${esc(guide.reminder)}</p><div>${guide.sources.filter(s => safeUrl(s.url)).map(s => `<a href="${esc(s.url)}" target="_blank" rel="noopener noreferrer">${esc(s.name)} ↗</a>`).join('')}</div></article>`;
+  }).join('') || '<p class="muted">No countries reported yet. You can check one manually above.</p>';
+  $('travel-scope').textContent=`Checked ${travelCatalog.checkedOn}. ${travelCatalog.scope}`;
+}
+$('travel-manual').addEventListener('change',e => { manualCountry=e.target.value;renderTravelInfo(); });
 function openInsert(index) {
   if (ferryForLeg(state.trip,index)) return;
   state.insertLeg = index;
@@ -385,6 +454,7 @@ function renderLegSelection() {
   $('map-leg-title').textContent = `${nodes[index].name} → ${nodes[index+1].name}`;
   $('map-leg-distance').textContent = legLabel(index,leg);
   $('map-leg-insert').hidden = !!ferryForLeg(state.trip,index);
+  $('map-leg-routes').hidden = !!ferryForLeg(state.trip,index);
 }
 function renderMap(fit = false) {
   renderLegSelection();
@@ -475,7 +545,7 @@ async function calculateRoute(manual = true) {
   const token = ++routeRequest, key = pointKey(), tripId = state.trip.id;
   queuedRouteKey = key; state.routing = true; state.routeError = null; renderSummary(); renderLegs();
   try {
-    const result = await api('/api/route',{method:'POST',signal:routeController.signal,body:JSON.stringify({points:nodes.map(s => ({latitude:s.latitude,longitude:s.longitude})),camper:state.trip.camper ?? null,ferries:ferryRouteLegs(state.trip)})});
+    const result = await api('/api/route',{method:'POST',signal:routeController.signal,body:JSON.stringify({points:nodes.map(s => ({latitude:s.latitude,longitude:s.longitude})),camper:state.trip.camper ?? null,ferries:ferryRouteLegs(state.trip),choices:routeChoiceRequests(state.trip)})});
     if (token !== routeRequest || state.trip?.id !== tripId || pointKey() !== key) return;
     state.route = result; state.routeKey = key; renderMap(); renderLegs(); renderStopDates();
   } catch (e) {
@@ -508,7 +578,7 @@ $('camp-source').addEventListener('change', renderCampsites);
 $('camp-name-filter').addEventListener('input', renderCampsites);
 $('set-start').addEventListener('click', () => openPlaceDialog('',{endpoint:'start'}));
 $('set-end').addEventListener('click', () => openPlaceDialog('',{endpoint:'end'}));
-$('return-home').addEventListener('click', () => { if (!state.trip.startLocation) return; if (removePortFerries('end')) notify('Finish location changed: add the ferry again for this location.',true); state.trip.endLocation = clone(state.trip.startLocation); dirty(); renderEndpoints(); renderStops(); renderMap(true); });
+$('return-home').addEventListener('click', () => { if (!state.trip.startLocation) return; if (removePlaceConnections('end')) notify('Finish location changed: route and ferry choices were reset.',true); state.trip.endLocation = clone(state.trip.startLocation); dirty(); renderEndpoints(); renderStops(); renderMap(true); });
 $('clear-endpoints').addEventListener('click', () => { state.trip.startLocation = null; state.trip.endLocation = null; dirty(); renderEndpoints(); renderStops(); renderMap(true); });
 $('insert-midpoint').addEventListener('click', insertHalfway);
 $('insert-position-value').addEventListener('input', updateInsertPosition);
@@ -529,7 +599,9 @@ $('trip-form').addEventListener('submit', async e => {
   syncTripDates();
   if (!$('trip-form').reportValidity()) return;
   if ($('trip-form').dataset.mode === 'edit') {
+    const wasCamper = !!state.trip.camper;
     state.trip.name = $('trip-name').value.trim(); state.trip.startDate = $('trip-date').value || null; state.trip.endDate = $('trip-end-date').value || null; state.trip.camper = readCamperProfile();
+    if (wasCamper !== !!state.trip.camper && state.trip.legRoutes.length) { state.trip.legRoutes=[]; notify('Routing provider changed: compare and choose routes again.'); }
     dirty(); render(); $('trip-dialog').close(); await saveTrip();
   } else {
     if (!canLeave()) return;
@@ -594,6 +666,7 @@ async function init() {
     if (!session.authenticated) { location.replace('/login.html'); return; }
     csrfToken = session.csrfToken;
     initMap();
+    travelCatalog = await api('/api/travel-info').catch(() => null);
     state.trips = await api('/api/trips'); let preferred;
     try { preferred = localStorage.getItem('roam-trip'); } catch { /* Optional. */ }
     setTrip(state.trips.find(t => t.id === preferred) ?? state.trips[0] ?? null);

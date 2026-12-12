@@ -417,3 +417,75 @@ test('ferry without schedule can be saved before booking',async ({page}) => {
   await expect(page.locator('#summary-distance')).toHaveText('0 km');
   await expect(page.locator('.route-ferry')).toHaveCount(1);
 });
+
+test('compare route alternatives, keep selected geometry and show official vignette evidence',async ({page}) => {
+  const errors=[];page.on('pageerror',e=>errors.push(e.message));await fixtures(page);
+  let comparisons=0,preferences;
+  const option=(points,alternative,country) => {
+    const coordinates=[[points[0].latitude,points[0].longitude],[points[0].latitude-1,points[0].longitude+alternative+1],[points[1].latitude,points[1].longitude]];
+    return {distanceKm:100+alternative*10,durationHours:2+alternative*.2,coordinates,legs:[{distanceKm:100+alternative*10,durationHours:2+alternative*.2,coordinates,midpoint:{latitude:coordinates[1][0],longitude:coordinates[1][1]}}],sections:[{type:'COUNTRY',countryCode:country},{type:'TOLL_VIGNETTE',countryCode:country},{type:'TOLL'}]};
+  };
+  await page.route('**/api/route-options',r=>{
+    const input=r.request().postDataJSON();comparisons++;preferences=input.preferences;
+    return r.fulfill({json:[option(input.points,0,'AUT'),option(input.points,1,'CHE'),option(input.points,2,'AUT')]});
+  });
+  await page.route('**/api/route',r=>{
+    const {points,choices=[]}=r.request().postDataJSON();
+    const routes=points.slice(1).map((_,i)=>option(points.slice(i,i+2),choices.find(c=>c.index===i)?.preferences.alternative ?? 0,choices.some(c=>c.preferences.alternative===1) ? 'CHE' : 'AUT'));
+    return r.fulfill({json:{distanceKm:routes.reduce((s,v)=>s+v.distanceKm,0),durationHours:routes.reduce((s,v)=>s+v.durationHours,0),coordinates:routes.flatMap(v=>v.coordinates),legs:routes.flatMap(v=>v.legs),sections:routes.flatMap(v=>v.sections)}});
+  });
+  await newTrip(page);
+  await page.locator('#set-start').click();await choosePlace(page,'Ermelo');
+  await page.locator('#set-end').click();await choosePlace(page,'Ermelo');
+  await page.locator('#add-place').click();await choosePlace(page,'Milan');
+  await expect(page.locator('#summary-distance')).toHaveText('200 km');
+  await page.locator('[data-route-choices="0"]').click();
+  await expect(page.locator('.route-option')).toHaveCount(3);
+  await expect(page.locator('.route-option').nth(1)).toContainText('Switzerland');
+  await page.locator('#route-optimization').selectOption('shortest');
+  await page.locator('#route-avoid-tolls').check();
+  await expect(page.locator('.route-option')).toHaveCount(0);
+  await page.locator('#route-compare').click();
+  await expect(page.locator('.route-option')).toHaveCount(3);
+  expect(preferences.optimization).toBe('shortest');expect(preferences.avoidTolls).toBe(true);
+  await page.locator('[data-use-route="1"]').click();
+  await expect(page.locator('#summary-distance')).toHaveText('210 km');
+  await expect(page.locator('.route-leg')).toHaveCount(2);
+  await page.locator('[data-focus-leg="0"]').click();
+  await expect(page.locator('.route-selected')).toHaveCount(1);
+  await expect(page.locator('.route-leg')).toHaveCount(2);
+  await page.locator('#travel-info summary').click();
+  await expect(page.locator('#travel-evidence')).toContainText('Vignette roads: Switzerland');
+  await expect(page.locator('#travel-countries')).toContainText('Swiss government rules');
+  await expect(page.locator('#travel-countries')).not.toContainText('ASFINAG');
+  await page.locator('#save-trip').click();await expect(page.locator('#save-state')).toHaveText('All changes saved');
+  await page.reload();await expect(page.locator('#summary-distance')).toHaveText('210 km');
+  await expect(page.locator('[data-route-choices="0"]')).toHaveText('Route chosen ▾');
+  await page.setViewportSize({width:390,height:844});
+  await page.locator('[data-route-choices="0"]').click();
+  await expect(page.locator('#route-optimization')).toHaveValue('shortest');
+  await expect(page.locator('#route-avoid-tolls')).toBeChecked();
+  await expect(page.locator('.route-option')).toHaveCount(3);
+  await page.screenshot({path:'../../TestResults/route-options-mobile.png',fullPage:true});
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true);
+  await page.locator('#route-reset').click();await expect(page.locator('#summary-distance')).toHaveText('200 km');
+  expect(comparisons).toBe(3);expect(errors).toEqual([]);
+});
+
+test('unknown road-charge data is explicit and country guides can be checked manually',async ({page})=>{
+  await fixtures(page);await newTrip(page);
+  await page.locator('#set-start').click();await choosePlace(page,'Ermelo');
+  await page.locator('#set-end').click();await choosePlace(page,'Nice');
+  await expect(page.locator('#summary-distance')).toHaveText('100 km');
+  await page.locator('#travel-info summary').click();
+  await expect(page.locator('#travel-evidence')).toContainText('data unavailable');
+  await page.locator('#travel-manual').selectOption('AUT');
+  await expect(page.locator('#travel-countries')).toContainText('Manual country check');
+  await expect(page.locator('#travel-countries')).toContainText('Brenner A13');
+  await expect(page.locator('#travel-scope')).toContainText('2026-12-12');
+  // Comparisons fail visibly; no fake alternatives or automatic route change.
+  await page.route('**/api/route-options',r=>r.fulfill({status:503,json:{detail:'Routing provider is unavailable'}}));
+  await page.locator('[data-route-choices="0"]').click();
+  await expect(page.locator('#route-results')).toContainText('Routing provider is unavailable');
+  await expect(page.locator('.route-option')).toHaveCount(0);
+});
