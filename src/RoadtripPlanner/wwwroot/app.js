@@ -470,9 +470,27 @@ function renderMap(fit = false) {
   routeNodes(state.trip,true).forEach(s => {
     if (sharedEndpoint && s.kind === 'start') return;
     const endpoint = s.kind !== 'stop';
-    const marker = L.marker([s.latitude,s.longitude],{icon:L.divIcon({className:`map-stop ${endpoint ? `map-${s.kind}` : ''} ${s.isTentative ? 'map-tentative' : ''} ${s.key === state.selected ? 'is-selected' : ''}`,html:endpoint ? (s.kind === 'start' ? 'S' : sharedEndpoint ? 'S/F' : 'F') : s.isTentative ? '?' : String(plannedStops(state.trip).findIndex(p=>p.id===s.key)+1),iconSize:[32,32],iconAnchor:[16,16]})}).addTo(stopLayer);
-    marker.bindTooltip(esc(`${endpoint ? s.kind === 'start' ? 'Start: ' : sharedEndpoint ? 'Start & finish: ' : 'Finish: ' : ''}${s.name}${s.isTentative ? ' · Tentative (not on route)' : ''}`));
-    marker.on('click', () => { if (state.mapInsert) return; if (endpoint) openPlaceDialog('',{endpoint:s.kind}); else focusStop(s.key); });
+    const marker = L.marker([s.latitude,s.longitude],{title:`${s.isTentative ? 'Voorlopig · ' : ''}${s.name}`,icon:L.divIcon({className:`map-stop ${endpoint ? `map-${s.kind}` : ''} ${s.isTentative ? 'map-tentative' : ''} ${s.key === state.selected ? 'is-selected' : ''}`,html:endpoint ? (s.kind === 'start' ? 'S' : sharedEndpoint ? 'S/F' : 'F') : s.isTentative ? '?' : String(plannedStops(state.trip).findIndex(p=>p.id===s.key)+1),iconSize:[32,32],iconAnchor:[16,16]})}).addTo(stopLayer);
+    if (s.isTentative) marker.bindTooltip(`<span>${esc(`Voorlopig · ${s.name}`)}</span>`,{permanent:true,direction:'top',offset:[0,-14],className:'map-tentative-label',opacity:1});
+    else marker.bindTooltip(esc(`${endpoint ? s.kind === 'start' ? 'Start: ' : sharedEndpoint ? 'Start & finish: ' : 'Finish: ' : ''}${s.name}`));
+    if (!endpoint) {
+      const popup=document.createElement('div'); popup.className='map-place-popup';
+      const name=document.createElement('strong'); name.textContent=s.name; popup.append(name);
+      const status=document.createElement('p'); status.textContent=s.isTentative ? 'Voorlopig · Niet in route' : 'Opgenomen in route'; popup.append(status);
+      const toggle=document.createElement('button'); toggle.type='button'; toggle.className='secondary';
+      toggle.textContent=s.isTentative ? 'Opnemen in route' : 'Voorlopig maken';
+      toggle.addEventListener('click',()=>stopAction(s.key,'tentative')); popup.append(toggle);
+      marker.bindPopup(popup,{minWidth:180});
+    }
+    marker.on('click', () => {
+      if (state.mapInsert) { marker.closePopup(); return; }
+      if (endpoint) openPlaceDialog('',{endpoint:s.kind});
+      else {
+        state.selected=s.key; renderStops();
+        // Keep this popup open: a full map redraw would remove the clicked marker.
+        stopLayer.eachLayer(other=>other.getElement()?.classList.toggle('is-selected',other===marker));
+      }
+    });
     if (s.campsite) addCampMarker(s.campsite,true);
   });
   const route = validRoute();
