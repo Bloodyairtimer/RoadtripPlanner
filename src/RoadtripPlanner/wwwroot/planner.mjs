@@ -1,9 +1,10 @@
 // Route endpoints are separate from itinerary stops, so reordering never moves home.
-export function routeNodes(trip) {
+export function routeNodes(trip, includeTentative = false) {
   if (!trip) return [];
   const nodes = [];
   if (trip.startLocation) nodes.push({...trip.startLocation, key:'start', kind:'start', stopIndex:-1});
-  for (const [i, stop] of trip.stops.entries()) nodes.push({...stop, key:stop.id, kind:'stop', stopIndex:i});
+  for (const [i, stop] of trip.stops.entries())
+    if (includeTentative || !stop.isTentative) nodes.push({...stop, key:stop.id, kind:'stop', stopIndex:i});
   if (trip.endLocation) nodes.push({...trip.endLocation, key:'end', kind:'end', stopIndex:trip.stops.length});
   return nodes;
 }
@@ -95,7 +96,7 @@ export function ferryRouteLegs(trip) {
   });
 }
 export function pruneFerries(trip) {
-  const nodes = routeNodes(trip), pairs = new Set(nodes.slice(1).map((n,i) => `${nodes[i].key}/${n.key}`));
+  const pairs = connectionPairs(trip);
   const before = trip.ferries ?? [];
   trip.ferries = before.filter(f => pairs.has(`${f.fromKey}/${f.toKey}`));
   return before.length - trip.ferries.length;
@@ -136,7 +137,7 @@ export function routeChoiceRequests(trip) {
   });
 }
 export function pruneRouteChoices(trip) {
-  const nodes=routeNodes(trip), pairs=new Set(nodes.slice(1).map((n,i) => `${nodes[i].key}/${n.key}`));
+  const pairs=connectionPairs(trip);
   const before=trip.legRoutes ?? [];
   trip.legRoutes=before.filter(c => pairs.has(`${c.fromKey}/${c.toKey}`) && !(trip.ferries ?? []).some(f => f.fromKey===c.fromKey && f.toKey===c.toKey));
   return before.length-trip.legRoutes.length;
@@ -149,3 +150,12 @@ export function routeEvidence(route) {
     emission:(sections ?? []).some(s => s.type==='LOW_EMISSION_ZONE'),
     ferry:(sections ?? []).some(s => s.type==='FERRY')};
 }
+
+// Keep connections between original neighbours dormant when a suggestion is skipped.
+function connectionPairs(trip) {
+  return new Set([false,true].flatMap(includeTentative => {
+    const nodes=routeNodes(trip,includeTentative);
+    return nodes.slice(1).map((n,i)=>`${nodes[i].key}/${n.key}`);
+  }));
+}
+export function plannedStops(trip) { return (trip?.stops ?? []).filter(s => !s.isTentative); }

@@ -24,6 +24,7 @@ public sealed record Stop
     public double Latitude { get; init; }
     public double Longitude { get; init; }
     public int Nights { get; init; } = 1;
+    public bool IsTentative { get; init; }
     public string Notes { get; init; } = "";
     public Campsite? Campsite { get; init; }
 }
@@ -81,7 +82,11 @@ public static class TripValidation
         if (trip.StartLocation is not null) keys.Add("start");
         keys.AddRange(trip.Stops.Select(s => s.Id.ToString()));
         if (trip.EndLocation is not null) keys.Add("end");
-        var pairs = keys.Zip(keys.Skip(1)).Select(p => (p.First, p.Second)).ToHashSet();
+        // Preserve dormant connections while a port is tentative, and allow active
+        // connections spanning tentative suggestions. Dormant details are not routed.
+        var activeKeys = keys.Where(k => !trip.Stops.Any(s => s.IsTentative && s.Id.ToString() == k)).ToList();
+        var pairs = keys.Zip(keys.Skip(1)).Concat(activeKeys.Zip(activeKeys.Skip(1)))
+            .Select(p => (p.First, p.Second)).ToHashSet();
         if (trip.Ferries.Any(f => !pairs.Contains((f.FromKey, f.ToKey)))
             || trip.Ferries.Select(f => (f.FromKey,f.ToKey)).Distinct().Count() != trip.Ferries.Count)
             return "Each ferry must connect two consecutive places, once per direction.";

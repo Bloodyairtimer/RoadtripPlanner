@@ -1,4 +1,4 @@
-import {routeNodes, routeSignature, insertionIndex, formatDriving, campsiteSources, campsiteType, matchesCampsite, defaultCamperProfile, pointAlongLeg, ferryForLeg, ferryRouteLegs, pruneFerries, itineraryPlan, routeChoiceForLeg, routeChoiceRequests, pruneRouteChoices, routeEvidence} from './planner.mjs';
+import {routeNodes, routeSignature, insertionIndex, formatDriving, campsiteSources, campsiteType, matchesCampsite, defaultCamperProfile, pointAlongLeg, ferryForLeg, ferryRouteLegs, pruneFerries, itineraryPlan, routeChoiceForLeg, routeChoiceRequests, pruneRouteChoices, routeEvidence, plannedStops} from './planner.mjs';
 const $ = id => document.getElementById(id);
 const state = { trips: [], trip: null, selected: null, selectedLeg: null, dirty: false, busy: false, camps: [], campStop: null, route: null, routeKey: null, routing: false, routeError: null, campWarnings: [], campError: null, campLoading: false, placeTarget: null, insertLeg: null, insertUnit: 'percent', mapInsert: null };
 let csrfToken, ferryIndex, choiceIndex, choiceRequest = 0, choiceController, choiceResults = [], choicePreferences, travelCatalog, manualCountry = '';
@@ -61,7 +61,7 @@ async function busy(action) {
 }
 function renderSidebar() {
   $('trip-count').textContent = state.trips.length;
-  $('trip-list').innerHTML = state.trips.map(t => `<button class="trip-link ${t.id === state.trip?.id ? 'active' : ''}" data-trip="${t.id}" ${t.id === state.trip?.id ? 'aria-current="page"' : ''}><span class="trip-icon">⌁</span><span class="trip-copy"><strong>${esc(t.name)}</strong><small>${t.stops.length} stops · ${t.stops.reduce((n,s) => n + s.nights, 0) + itineraryPlan(t).overnight} nights</small></span></button>`).join('');
+  $('trip-list').innerHTML = state.trips.map(t => `<button class="trip-link ${t.id === state.trip?.id ? 'active' : ''}" data-trip="${t.id}" ${t.id === state.trip?.id ? 'aria-current="page"' : ''}><span class="trip-icon">⌁</span><span class="trip-copy"><strong>${esc(t.name)}</strong><small>${plannedStops(t).length} stops${t.stops.some(s=>s.isTentative) ? ` · ${t.stops.filter(s=>s.isTentative).length} tentative` : ''} · ${plannedStops(t).reduce((n,s) => n + s.nights, 0) + itineraryPlan(t).overnight} nights</small></span></button>`).join('');
   $('trip-list').querySelectorAll('[data-trip]').forEach(button => button.addEventListener('click', () => selectTrip(button.dataset.trip)));
 }
 function setTrip(trip) {
@@ -90,8 +90,9 @@ function renderEndpoints() {
 }
 function renderSummary() {
   if (!state.trip) return;
-  const t = state.trip, plan = itineraryPlan(t,validRoute()), nights = t.stops.reduce((n,s) => n + Number(s.nights || 0), 0), count = routeNodes(t).length, route = validRoute();
-  $('summary-stops').textContent = t.stops.length; $('summary-nights').textContent = nights + plan.overnight;
+  const t = state.trip, plan = itineraryPlan(t,validRoute()), nights = plannedStops(t).reduce((n,s) => n + Number(s.nights || 0), 0), count = routeNodes(t).length, route = validRoute();
+  $('summary-stops').textContent = plannedStops(t).length;
+  $('summary-stops-label').textContent = t.stops.some(s=>s.isTentative) ? `on route · ${t.stops.filter(s=>s.isTentative).length} tentative` : 'places to explore'; $('summary-nights').textContent = nights + plan.overnight;
   $('summary-date').textContent = t.startDate ? dateLabel(dateAt(t.startDate, 0)) : 'Start date to be decided';
   $('summary-end').textContent = t.endDate ? `Until ${dateLabel(dateAt(t.endDate, 0))}` : t.startDate ? `Estimated finish ${new Intl.DateTimeFormat(undefined,{dateStyle:'medium'}).format(plan.finish)}` : "Go whenever you're ready";
   $('calculate-route').disabled = count < 2 || state.routing;
@@ -127,7 +128,7 @@ function renderStopDates() {
   for (const stop of state.trip.stops) {
     const date = plan.arrivals[stop.id];
     const row = [...$('stop-list').querySelectorAll('[data-stop]')].find(card => card.dataset.stop === stop.id);
-    if (row) row.querySelector('.stop-date').textContent = `${date ? new Intl.DateTimeFormat(undefined,{dateStyle:'medium'}).format(date) : 'Date to be decided'} · ${stop.nights === 0 ? 'Day visit' : `${stop.nights} night${stop.nights === 1 ? '' : 's'}`}`;
+    if (row) row.querySelector('.stop-date').textContent = stop.isTentative ? 'Tentative · Not on route' : `${date ? new Intl.DateTimeFormat(undefined,{dateStyle:'medium'}).format(date) : 'Date to be decided'} · ${stop.nights === 0 ? 'Day visit' : `${stop.nights} night${stop.nights === 1 ? '' : 's'}`}`;
   }
 }
 function focusLeg(index) {
@@ -149,7 +150,7 @@ function renderStops() {
   html += state.trip.stops.map((s,i) => {
     const arrival = plan.arrivals[s.id];
     const nodeIndex = nodes.findIndex(n => n.key === s.id);
-    return (nodeIndex > 0 ? legMarkup(nodeIndex-1) : '') + `<article class="stop-card ${s.id === state.selected ? 'selected' : ''}" data-stop="${s.id}"><span class="stop-number">${i+1}</span><div class="stop-top"><div><h3 tabindex="0" data-focus-stop="${s.id}">${esc(s.name)}</h3><div class="stop-date">${arrival ? esc(new Intl.DateTimeFormat(undefined,{dateStyle:'medium'}).format(arrival)) : 'Date to be decided'} · ${s.nights === 0 ? 'Day visit' : `${s.nights} night${s.nights === 1 ? '' : 's'}`}</div></div><div class="reorder"><span class="drag-handle" draggable="true" aria-hidden="true" title="Drag to reorder">⠿</span><button data-action="edit" aria-label="Change ${esc(s.name)} location" title="Change location">✎</button><button data-action="up" aria-label="Move ${esc(s.name)} earlier" ${i === 0 ? 'disabled' : ''}>↑</button><button data-action="down" aria-label="Move ${esc(s.name)} later" ${i === state.trip.stops.length-1 ? 'disabled' : ''}>↓</button><button data-action="remove" aria-label="Remove ${esc(s.name)}">×</button></div></div><div class="stop-fields"><label class="nights-control" style="margin:0">☾ <input type="number" min="0" max="365" value="${s.nights}" data-field="nights" aria-label="Nights in ${esc(s.name)}"> nights</label><button class="camp-button" data-action="camp">♧ ${s.campsite ? 'Change campsite' : 'Find campsites'}</button></div>${s.campsite ? `<div class="selected-camp"><div><strong>♧ ${esc(s.campsite.name)}</strong><small>${s.campsite.distanceKm} km from stop · ${esc(campsiteType(s.campsite))}</small></div><button data-action="clear-camp" aria-label="Remove campsite">×</button></div>` : ''}<textarea class="stop-notes" rows="1" maxlength="5000" data-field="notes" aria-label="Notes for ${esc(s.name)}" placeholder="A little note for this stop…">${esc(s.notes)}</textarea></article>`;
+    return (nodeIndex > 0 ? legMarkup(nodeIndex-1) : '') + `<article class="stop-card ${s.isTentative ? 'tentative-stop' : ''} ${s.id === state.selected ? 'selected' : ''}" data-stop="${s.id}"><span class="stop-number">${s.isTentative ? '?' : plannedStops(state.trip).findIndex(p=>p.id===s.id)+1}</span><div class="stop-top"><div><h3 tabindex="0" data-focus-stop="${s.id}">${esc(s.name)}</h3><div class="stop-date">${s.isTentative ? 'Tentative · Not on route' : `${arrival ? esc(new Intl.DateTimeFormat(undefined,{dateStyle:'medium'}).format(arrival)) : 'Date to be decided'} · ${s.nights === 0 ? 'Day visit' : `${s.nights} night${s.nights === 1 ? '' : 's'}`}`}</div></div><div class="reorder"><span class="drag-handle" draggable="true" aria-hidden="true" title="Drag to reorder">⠿</span><button data-action="edit" aria-label="Change ${esc(s.name)} location" title="Change location">✎</button><button data-action="up" aria-label="Move ${esc(s.name)} earlier" ${i === 0 ? 'disabled' : ''}>↑</button><button data-action="down" aria-label="Move ${esc(s.name)} later" ${i === state.trip.stops.length-1 ? 'disabled' : ''}>↓</button><button data-action="remove" aria-label="Remove ${esc(s.name)}">×</button></div></div><div class="stop-status"><button class="tentative-toggle" data-action="tentative" aria-pressed="${!!s.isTentative}" aria-label="${s.isTentative ? 'Include' : 'Make'} ${esc(s.name)} ${s.isTentative ? 'in route' : 'tentative'}">${s.isTentative ? '+ Include in route' : '◇ Make tentative'}</button></div><div class="stop-fields"><label class="nights-control" style="margin:0">☾ <input type="number" min="0" max="365" value="${s.nights}" data-field="nights" aria-label="Nights in ${esc(s.name)}"> nights</label><button class="camp-button" data-action="camp">♧ ${s.campsite ? 'Change campsite' : 'Find campsites'}</button></div>${s.campsite ? `<div class="selected-camp"><div><strong>♧ ${esc(s.campsite.name)}</strong><small>${s.campsite.distanceKm} km from stop · ${esc(campsiteType(s.campsite))}</small></div><button data-action="clear-camp" aria-label="Remove campsite">×</button></div>` : ''}<textarea class="stop-notes" rows="1" maxlength="5000" data-field="notes" aria-label="Notes for ${esc(s.name)}" placeholder="A little note for this stop…">${esc(s.notes)}</textarea></article>`;
   }).join('');
   if (state.trip.endLocation) {
     if (nodes.length > 1) html += legMarkup(nodes.length-2);
@@ -191,6 +192,7 @@ function stopAction(id, action) {
   if (action === 'up' && index > 0) [state.trip.stops[index-1],state.trip.stops[index]] = [stop,state.trip.stops[index-1]];
   if (action === 'down' && index < state.trip.stops.length-1) [state.trip.stops[index+1],state.trip.stops[index]] = [stop,state.trip.stops[index+1]];
   if (action === 'clear-camp') stop.campsite = null;
+  if (action === 'tentative') { stop.isTentative = !stop.isTentative; state.camps = []; state.campStop = null; }
   dirty(); renderStops(); renderMap();
 }
 function openPlaceDialog(id = '', target = null) {
@@ -213,7 +215,7 @@ function removePlaceConnections(key) {
 function addPlace(place) {
   const editing = $('place-dialog').dataset.editStop, target = state.placeTarget;
   const replacedKey = editing || target?.endpoint;
-  const previousPort = routeNodes(state.trip).find(n => n.key === replacedKey);
+  const previousPort = routeNodes(state.trip,true).find(n => n.key === replacedKey);
   const removedConnection = previousPort && (previousPort.latitude !== place.latitude || previousPort.longitude !== place.longitude) ? removePlaceConnections(replacedKey) : false;
   if (target?.endpoint) {
     state.trip[`${target.endpoint}Location`] = {name:place.name,description:place.description ?? place.name,latitude:place.latitude,longitude:place.longitude};
@@ -465,11 +467,11 @@ function renderMap(fit = false) {
   if (!state.trip) return;
   const nodes = routeNodes(state.trip), points = nodes.map(s => [s.latitude,s.longitude]);
   const sharedEndpoint = state.trip.startLocation && state.trip.endLocation && state.trip.startLocation.latitude === state.trip.endLocation.latitude && state.trip.startLocation.longitude === state.trip.endLocation.longitude;
-  nodes.forEach(s => {
+  routeNodes(state.trip,true).forEach(s => {
     if (sharedEndpoint && s.kind === 'start') return;
     const endpoint = s.kind !== 'stop';
-    const marker = L.marker([s.latitude,s.longitude],{icon:L.divIcon({className:`map-stop ${endpoint ? `map-${s.kind}` : ''} ${s.key === state.selected ? 'is-selected' : ''}`,html:endpoint ? (s.kind === 'start' ? 'S' : sharedEndpoint ? 'S/F' : 'F') : String(s.stopIndex+1),iconSize:[32,32],iconAnchor:[16,16]})}).addTo(stopLayer);
-    marker.bindTooltip(esc(`${endpoint ? s.kind === 'start' ? 'Start: ' : sharedEndpoint ? 'Start & finish: ' : 'Finish: ' : ''}${s.name}`));
+    const marker = L.marker([s.latitude,s.longitude],{icon:L.divIcon({className:`map-stop ${endpoint ? `map-${s.kind}` : ''} ${s.isTentative ? 'map-tentative' : ''} ${s.key === state.selected ? 'is-selected' : ''}`,html:endpoint ? (s.kind === 'start' ? 'S' : sharedEndpoint ? 'S/F' : 'F') : s.isTentative ? '?' : String(plannedStops(state.trip).findIndex(p=>p.id===s.key)+1),iconSize:[32,32],iconAnchor:[16,16]})}).addTo(stopLayer);
+    marker.bindTooltip(esc(`${endpoint ? s.kind === 'start' ? 'Start: ' : sharedEndpoint ? 'Start & finish: ' : 'Finish: ' : ''}${s.name}${s.isTentative ? ' · Tentative (not on route)' : ''}`));
     marker.on('click', () => { if (state.mapInsert) return; if (endpoint) openPlaceDialog('',{endpoint:s.kind}); else focusStop(s.key); });
     if (s.campsite) addCampMarker(s.campsite,true);
   });
@@ -488,7 +490,7 @@ function renderMap(fit = false) {
   else if (points.length > 1) L.polyline(points,{color:'#00aeb5',weight:3,dashArray:'5,8',opacity:.55}).addTo(lineLayer);
   lineLayer.eachLayer(line => { if (line.options.className?.includes('route-selected')) line.bringToFront(); });
   for (const camp of state.camps) addCampMarker(camp,false);
-  if (fit && points.length) { map.invalidateSize(); map.fitBounds(route?.coordinates.length ? [...points,...route.coordinates] : points,{padding:[45,45],maxZoom:11}); }
+  if (fit && routeNodes(state.trip,true).length) { map.invalidateSize(); map.fitBounds(route?.coordinates.length ? [...routeNodes(state.trip,true).map(s=>[s.latitude,s.longitude]),...route.coordinates] : routeNodes(state.trip,true).map(s=>[s.latitude,s.longitude]),{padding:[45,45],maxZoom:11}); }
 }
 function addCampMarker(camp, selected) {
   L.marker([camp.latitude,camp.longitude],{icon:L.divIcon({className:'map-camp',iconSize:[14,14],iconAnchor:[7,7]})})
@@ -651,6 +653,36 @@ $('import-file').addEventListener('change', async e => {
 });
 window.addEventListener('beforeunload', e => { if (state.dirty) { e.preventDefault(); e.returnValue = ''; } });
 window.addEventListener('keydown', e => { if ((e.ctrlKey || e.metaKey) && e.key === 's') { e.preventDefault(); saveTrip(); } });
+let mapExpanded = false, nativeMapFullscreen = false;
+function resizeMap() { requestAnimationFrame(() => { if (map) map.invalidateSize({pan:false}); }); }
+async function closeExpandedMap() {
+  const exitNative = nativeMapFullscreen && !!document.fullscreenElement;
+  mapExpanded=false; nativeMapFullscreen=false;
+  $('map-panel').classList.remove('map-expanded'); document.body.classList.remove('map-is-expanded');
+  $('expand-map').textContent='⛶ Expand map'; $('expand-map').setAttribute('aria-expanded','false');
+  if (exitNative) { try { await document.exitFullscreen(); } catch { /* CSS view is already restored. */ } }
+  resizeMap(); $('expand-map').focus({preventScroll:true});
+}
+$('expand-map').addEventListener('click',async () => {
+  if (mapExpanded) { await closeExpandedMap(); return; }
+  mapExpanded=true; $('map-panel').classList.add('map-expanded'); document.body.classList.add('map-is-expanded');
+  $('expand-map').textContent='✕ Close map'; $('expand-map').setAttribute('aria-expanded','true'); resizeMap();
+  // Use native fullscreen where available, while retaining a viewport-sized fallback.
+  // The root keeps place/campsite dialogs usable above the expanded map.
+  try { if (document.documentElement.requestFullscreen) { await document.documentElement.requestFullscreen(); if (mapExpanded) nativeMapFullscreen=true; else if (document.fullscreenElement) await document.exitFullscreen(); } } catch { /* Viewport expansion also works on mobile and where fullscreen is blocked. */ }
+  resizeMap();
+});
+document.addEventListener('fullscreenchange',() => { if (mapExpanded && nativeMapFullscreen && !document.fullscreenElement) closeExpandedMap(); resizeMap(); });
+window.addEventListener('keydown',e => {
+  if (!mapExpanded || document.querySelector('dialog[open]')) return;
+  if (e.key==='Escape') { e.preventDefault(); closeExpandedMap(); }
+  if (e.key==='Tab') {
+    const buttons=[...$('map-panel').querySelectorAll('button:not(:disabled),a[href],input,select,[tabindex="0"]')].filter(el=>el.getClientRects().length);
+    const first=buttons[0],last=buttons.at(-1);
+    if (e.shiftKey && document.activeElement===first) {e.preventDefault();last?.focus();}
+    else if (!e.shiftKey && document.activeElement===last) {e.preventDefault();first?.focus();}
+  }
+});
 function initMap() {
   if (!globalThis.L) { $('map-fallback').hidden = false; return; }
   map = L.map('map',{scrollWheelZoom:false}).setView([47,6],5);

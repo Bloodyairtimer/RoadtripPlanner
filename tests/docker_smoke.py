@@ -39,7 +39,7 @@ if sys.argv[1] == 'create':
         'ferries': [{'index': 0, 'departure': ferry['departure'], 'arrival': ferry['arrival'], 'checkInMinutes': 90}]}, session['csrfToken'])
     assert route['distanceKm'] == 0 and route['ferryHours'] == 20 and route['checkInHours'] == 1.5
     assert route['legs'][0]['mode'] == 'ferry'
-    request('/api/trips', {'name': 'Route choice smoke test', 'stops': [], 'notes': '',
+    request('/api/trips', {'name': 'Route choice smoke test', 'stops': [{'id': '00000000-0000-0000-0000-000000000123', 'name': 'Maybe later', 'latitude': 50, 'longitude': 6, 'nights': 3, 'notes': 'Keep this idea', 'isTentative': True}], 'notes': '',
         'startLocation': {'name': 'Home', 'description': '', 'latitude': 52, 'longitude': 5},
         'endLocation': {'name': 'Finish', 'description': '', 'latitude': 48, 'longitude': 8},
         'legRoutes': [{'fromKey': 'start', 'toKey': 'end', 'preferences': {'optimization': 'shortest', 'avoidTolls': True, 'alternative': 1}}]}, session['csrfToken'])
@@ -53,6 +53,9 @@ else:
     choice = next(trip for trip in request('/api/trips') if trip['name'] == 'Route choice smoke test')
     assert choice['legRoutes'][0]['preferences']['alternative'] == 1
     assert choice['legRoutes'][0]['preferences']['avoidTolls'] is True
+    assert choice['stops'][0]['isTentative'] is True
+    assert choice['stops'][0]['notes'] == 'Keep this idea'
+    assert choice['stops'][0]['nights'] == 3
     with open('/tmp/roam-smoke-cookie') as stream:
         old = urllib.request.Request(base + '/api/trips', headers={'Cookie': 'Roam.Session=' + stream.read()})
     try:
