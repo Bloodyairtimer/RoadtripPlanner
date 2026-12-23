@@ -29,6 +29,13 @@ session = request('/api/auth/session')
 request('/api/auth/login', {'username': os.environ['SMOKE_USERNAME'], 'password': os.environ['SMOKE_PASSWORD']}, session['csrfToken'])
 session = request('/api/auth/session')
 assert session['authenticated']
+page = client.open(base + '/')
+version = page.headers['X-Roam-Frontend-Version']
+assert version and '/app.js?v=' + version in page.read().decode()
+script = client.open(base + '/app.js?v=' + version)
+assert './planner.mjs?v=' + version in script.read().decode()
+assert 'no-cache' in script.headers['Cache-Control']
+
 if sys.argv[1] == 'create':
     ferry = {'fromKey': 'start', 'toKey': 'end', 'departure': '2027-06-01T14:00:00+02:00', 'arrival': '2027-06-02T10:00:00+02:00', 'checkInMinutes': 90, 'bookingReference': 'SMOKE-FERRY'}
     request('/api/trips', {'name': 'Container smoke test', 'stops': [], 'notes': '',

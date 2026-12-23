@@ -33,7 +33,7 @@ public sealed record Place(string Name, string Description, double Latitude, dou
 public sealed record Campsite(string Id, string Name, double Latitude, double Longitude,
     double DistanceKm, string Type, string? Website, string? Phone, string[] Facilities, string? Access = null,
     string Source = "OpenStreetMap", string? SourceUrl = null, double? Rating = null,
-    int? ReviewCount = null, string? Category = null, CampsiteSourceLink[]? OtherSources = null);
+    int? ReviewCount = null, string? Category = null, CampsiteSourceLink[]? OtherSources = null, string[]? Aliases = null);
 public sealed record CampsiteSourceLink(string Name,string Url);
 public sealed record CampsiteSearchResult(Campsite[] Campsites,string[] Warnings);
 public sealed record CamperProfile
@@ -118,6 +118,7 @@ public static class TripValidation
                 || (camp.SourceUrl is not null && (camp.SourceUrl.Length > 2000 || MapService.SafeWebsite(camp.SourceUrl) is null))
                 || (camp.Rating.HasValue && (!double.IsFinite(camp.Rating.Value) || camp.Rating.Value is < 0 or > 5))
                 || camp.ReviewCount < 0 || (camp.Category?.Length ?? 0) > 120
+                || (camp.Aliases is not null && (camp.Aliases.Length > 8 || camp.Aliases.Any(n=>string.IsNullOrWhiteSpace(n) || n.Length>500)))
                 || (camp.OtherSources is not null && (camp.OtherSources.Length > 4
                     || camp.OtherSources.Any(link => link is null || link.Name is not ("OpenStreetMap" or "Park4Night")
                         || link.Url is null || link.Url.Length > 2000 || MapService.SafeWebsite(link.Url) is null)))))

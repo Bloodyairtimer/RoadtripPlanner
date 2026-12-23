@@ -553,3 +553,39 @@ test('all tentative places remain on the mobile map; fullscreen fallback closes 
   await expect(page.locator('#expand-map')).toBeFocused();
   await page.getByRole('button',{name:'Include Nice in route',exact:true}).click();await expect(page.locator('.tentative-stop')).toHaveCount(0);
 });
+
+test('new pages bypass stale unversioned scripts so tentative and fullscreen controls work together',async ({page})=>{
+  await fixtures(page);
+  // Model an old cached asset: new HTML must not request these unversioned URLs.
+  await page.route(/\/app\.js$/,r=>r.fulfill({contentType:'text/javascript',body:'window.usedOldApp=true;'}));
+  await page.route(/\/planner\.mjs$/,r=>r.fulfill({contentType:'text/javascript',body:'window.usedOldPlanner=true;export const old=true;'}));
+  await newTrip(page);
+  const appSource=await page.locator('script[src*="/app.js"]').getAttribute('src');
+  expect(appSource).toMatch(/\/app\.js\?v=[0-9a-f]{16}$/);
+  await page.locator('#add-place').click();await choosePlace(page,'Nice');
+  await page.getByRole('button',{name:'Make Nice tentative',exact:true}).click();
+  await expect(page.locator('.map-tentative')).toHaveCount(1);
+  await page.locator('#expand-map').click();await expect(page.locator('#map-panel')).toHaveClass(/map-expanded/);
+  await page.locator('#expand-map').click();await expect(page.locator('#map-panel')).not.toHaveClass(/map-expanded/);
+  expect(await page.evaluate(()=>!!window.usedOldApp || !!window.usedOldPlanner)).toBe(false);
+});
+
+test('search a camping by name rather than only filtering the initial nearby list',async ({page})=>{
+  await fixtures(page);await newTrip(page);
+  await page.locator('#add-place').click();await choosePlace(page,'Nice');
+  let received='';
+  await page.route('**/api/campsites/search?*',r=>{
+    const q=new URL(r.request().url()).searchParams.get('q');received=q ?? '';
+    return r.fulfill({json:{campsites:q ? [{id:'way/43578192',name:'Falkensteiner Camping Wörthersee',latitude:46.6179776,longitude:14.2573604,distanceKm:1,type:'camp_site',facilities:[],source:'OpenStreetMap',aliases:['Campingplatz Klagenfurt am Wörthersee'],website:'https://www.falkensteinercamping.com/woerthersee'}] : [],warnings:[]}});
+  });
+  await page.locator('.camp-button').click();await expect(page.locator('#camp-results')).toContainText('No campsites found');
+  await page.locator('#camp-name-filter').fill('Falkensteiner Camping Worthersee');
+  await page.locator('#camp-name-form').getByRole('button',{name:'Search by name',exact:true}).click();
+  await expect(page.locator('.camp-card')).toContainText('Falkensteiner Camping Wörthersee');
+  await expect(page.locator('.camp-card')).toContainText('Also listed as: Campingplatz Klagenfurt');
+  expect(received).toBe('Falkensteiner Camping Worthersee');
+  await page.getByRole('button',{name:'Stay here',exact:true}).click();
+  await page.locator('[data-close="camp-dialog"]').click();
+  await page.locator('#save-trip').click();await expect(page.locator('#save-state')).toHaveText('All changes saved');
+  await page.reload();await expect(page.locator('.selected-camp')).toContainText('Falkensteiner Camping Wörthersee');
+});

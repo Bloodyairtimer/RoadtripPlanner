@@ -45,7 +45,7 @@ export function matchesCampsite(camp,type = 'all',source = 'all',query = '') {
   const typeMatches = type === 'all' ? ['camp_site','caravan_site'].includes(camp.type)
     : type === 'any' ? true : type === 'other' ? ['overnight_parking','nature_spot'].includes(camp.type) : camp.type === type;
   return typeMatches && (source === 'all' || (camp.source ?? 'OpenStreetMap') === source || campsiteSources(camp).some(s => s.name === source))
-    && camp.name.toLowerCase().includes(query.trim().toLowerCase());
+    && [camp.name,...(camp.aliases ?? [])].some(name=>campNameKey(name).includes(campNameKey(query)));
 }
 
 export function defaultCamperProfile() {
@@ -159,3 +159,5 @@ function connectionPairs(trip) {
   }));
 }
 export function plannedStops(trip) { return (trip?.stops ?? []).filter(s => !s.isTentative); }
+
+export function campNameKey(value) {return String(value ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replaceAll('ß','ss').trim();}

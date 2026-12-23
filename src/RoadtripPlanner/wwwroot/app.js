@@ -1,4 +1,4 @@
-import {routeNodes, routeSignature, insertionIndex, formatDriving, campsiteSources, campsiteType, matchesCampsite, defaultCamperProfile, pointAlongLeg, ferryForLeg, ferryRouteLegs, pruneFerries, itineraryPlan, routeChoiceForLeg, routeChoiceRequests, pruneRouteChoices, routeEvidence, plannedStops} from './planner.mjs';
+import {routeNodes, routeSignature, insertionIndex, formatDriving, campsiteSources, campsiteType, matchesCampsite, defaultCamperProfile, pointAlongLeg, ferryForLeg, ferryRouteLegs, pruneFerries, itineraryPlan, routeChoiceForLeg, routeChoiceRequests, pruneRouteChoices, routeEvidence, plannedStops} from './planner.mjs?v=__ROAM_ASSET_VERSION__';
 const $ = id => document.getElementById(id);
 const state = { trips: [], trip: null, selected: null, selectedLeg: null, dirty: false, busy: false, camps: [], campStop: null, route: null, routeKey: null, routing: false, routeError: null, campWarnings: [], campError: null, campLoading: false, placeTarget: null, insertLeg: null, insertUnit: 'percent', mapInsert: null };
 let csrfToken, ferryIndex, choiceIndex, choiceRequest = 0, choiceController, choiceResults = [], choicePreferences, travelCatalog, manualCountry = '';
@@ -507,16 +507,18 @@ async function openCampsites(id) {
 function lockCampSearch(locked) {
   state.campLoading = locked;
   $('camp-form').querySelector('button').disabled = locked;
+  $('camp-name-form').querySelectorAll('button').forEach(button=>button.disabled=locked);
   for (const id of ['camp-radius','camp-type','camp-source','camp-name-filter']) $(id).disabled = locked;
 }
-async function findCampsites() {
+async function findCampsites(query = null) {
+  if (!query) $('camp-name-filter').value='';
   const stop = state.trip.stops.find(s => s.id === state.campStop); if (!stop) return;
   state.camps = []; state.campWarnings = []; state.campError = null; renderMap();
   const token = ++campRequest, radius = Number($('camp-radius').value);
   $('camp-results').innerHTML = '<div class="status-message">Searching OpenStreetMap and Park4Night… Busy providers may take up to a minute.</div>';
   lockCampSearch(true);
   try {
-    const result = await api(`/api/campsites/search?latitude=${stop.latitude}&longitude=${stop.longitude}&radiusKm=${radius}`);
+    const result = await api(`/api/campsites/search?latitude=${stop.latitude}&longitude=${stop.longitude}&radiusKm=${radius}${query ? `&q=${encodeURIComponent(query)}` : ''}`);
     if (token !== campRequest || !state.trip.stops.some(s => s.id === stop.id)) return;
     state.camps = result.campsites; state.campWarnings = result.warnings; renderCampsites(); renderMap();
   } catch (e) { if (token === campRequest) { state.campError = e.message; renderCampsites(); } }
@@ -531,7 +533,7 @@ function renderCampsites() {
   const cards = camps.map(c => {
     const sources = campsiteSources(c);
     const rating = Number.isFinite(c.rating) ? `<span class="camp-rating">★ ${c.rating.toFixed(1)}/5${Number.isInteger(c.reviewCount) ? ` · ${c.reviewCount} reviews` : ''}</span>` : '';
-    return `<article class="camp-card"><div class="camp-card-head"><h3>${esc(c.name)}</h3><span class="camp-distance">${c.distanceKm} km</span></div><div class="camp-source-row">${sources.map(s => `<span class="source-badge ${s.name === 'Park4Night' ? 'source-p4n' : ''}">${esc(s.name)}</span>`).join('')}${rating}</div><p class="camp-type">${esc(campsiteType(c))}${c.access === 'private' ? ' · Private access: verify that visitors are accepted' : c.access === 'customers' ? ' · For guests' : ''}</p><div class="facilities">${c.facilities.length ? c.facilities.map(f => `<span class="facility">${esc(f)}</span>`).join('') : '<span class="muted">Facilities not listed</span>'}</div><div class="camp-card-footer">${safeUrl(c.website) ? `<a href="${esc(safeUrl(c.website))}" target="_blank" rel="noopener noreferrer">Visit website ↗</a>` : ''}${sources.map(s => `<a href="${esc(s.url)}" target="_blank" rel="noopener noreferrer">${esc(s.name)} ↗</a>`).join('')}<button class="primary" data-choose="${esc(c.id)}" ${c.id === selected ? 'disabled' : ''}>${c.id === selected ? 'Selected ✓' : 'Stay here'}</button></div></article>`;
+    return `<article class="camp-card"><div class="camp-card-head"><h3>${esc(c.name)}</h3><span class="camp-distance">${c.distanceKm} km</span></div><div class="camp-source-row">${sources.map(s => `<span class="source-badge ${s.name === 'Park4Night' ? 'source-p4n' : ''}">${esc(s.name)}</span>`).join('')}${rating}</div><p class="camp-type">${esc(campsiteType(c))}${c.access === 'private' ? ' · Private access: verify that visitors are accepted' : c.access === 'customers' ? ' · For guests' : ''}</p>${c.aliases?.length ? `<p class="muted">Also listed as: ${esc(c.aliases.join(' · '))}</p>` : ''}<div class="facilities">${c.facilities.length ? c.facilities.map(f => `<span class="facility">${esc(f)}</span>`).join('') : '<span class="muted">Facilities not listed</span>'}</div><div class="camp-card-footer">${safeUrl(c.website) ? `<a href="${esc(safeUrl(c.website))}" target="_blank" rel="noopener noreferrer">Visit website ↗</a>` : ''}${sources.map(s => `<a href="${esc(s.url)}" target="_blank" rel="noopener noreferrer">${esc(s.name)} ↗</a>`).join('')}<button class="primary" data-choose="${esc(c.id)}" ${c.id === selected ? 'disabled' : ''}>${c.id === selected ? 'Selected ✓' : 'Stay here'}</button></div></article>`;
   }).join('');
   $('camp-results').innerHTML = warnings + (camps.length ? `<p class="muted">${camps.length} ${camps.length === 1 ? 'place' : 'places'} to stay · nearest first</p>${cards}` : '<div class="status-message">No campsites found for this filter. Try a larger radius, another source, or include other overnight spots. Use the map-search links above for more listings.</div>');
   $('camp-results').querySelectorAll('[data-choose]').forEach(b => b.addEventListener('click', () => {
@@ -578,6 +580,8 @@ $('camp-form').addEventListener('submit', e => { e.preventDefault(); findCampsit
 $('camp-type').addEventListener('change', renderCampsites);
 $('camp-source').addEventListener('change', renderCampsites);
 $('camp-name-filter').addEventListener('input', renderCampsites);
+$('camp-name-form').addEventListener('submit',e=>{e.preventDefault();findCampsites($('camp-name-filter').value.trim());});
+$('camp-nearby').addEventListener('click',()=>findCampsites());
 $('set-start').addEventListener('click', () => openPlaceDialog('',{endpoint:'start'}));
 $('set-end').addEventListener('click', () => openPlaceDialog('',{endpoint:'end'}));
 $('return-home').addEventListener('click', () => { if (!state.trip.startLocation) return; if (removePlaceConnections('end')) notify('Finish location changed: route and ferry choices were reset.',true); state.trip.endLocation = clone(state.trip.startLocation); dirty(); renderEndpoints(); renderStops(); renderMap(true); });

@@ -62,3 +62,12 @@ test('camper dimensions and speed invalidate routing without modifying stop orde
   assert.notEqual(routeSignature(trip),routeSignature({...trip,camper:null}));
   assert.equal(routeSignature(trip),routeSignature({...trip,notes:'Coffee stop'}));
 });
+
+test('camping filters match accents and verified former names',()=>{
+  const camp={name:'Falkensteiner Camping Wörthersee',type:'camp_site',aliases:['Campingplatz Klagenfurt am Wörthersee','Falkensteiner Camping Woerthersee']};
+  assert.equal(matchesCampsite(camp,'all','all','worthersee'),true);
+  assert.equal(matchesCampsite(camp,'all','all','Klagenfurt'),true);
+  assert.equal(matchesCampsite(camp,'all','all','Woerthersee'),true);
+  assert.equal(matchesCampsite(camp,'all','all','Zadar'),false);
+  assert.equal(matchesCampsite({...camp,type:'overnight_parking'},'all','all','worthersee'),false);
+});

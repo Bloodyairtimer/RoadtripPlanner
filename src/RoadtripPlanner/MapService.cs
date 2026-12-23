@@ -12,30 +12,58 @@ public sealed class MapService(HttpClient http, IConfiguration config, IMemoryCa
     private string Setting(string key) => config[$"Maps:{key}"] ?? throw new InvalidOperationException($"Maps:{key} is not configured.");
     private static string Number(double value) => value.ToString("0.######", CultureInfo.InvariantCulture);
 
+    private readonly CampsiteNames names = new(config);
     public async Task<Place[]> Search(string query, CancellationToken ct)
     {
-        var key = "place:" + query.Trim().ToLowerInvariant();
-        if (cache.TryGetValue(key, out Place[]? found)) return found!;
+        var rows=await NamedRows(query,ct);
+        return rows.Where(p=>ValidGeocodedPoint(p)).Select(p=>names.Place(p,query)).ToArray();
+    }
+    private async Task<JsonElement[]> NamedRows(string query,CancellationToken ct)
+    {
+        var rows=await Geocode(query,ct);
+        if(rows.Length==0 && names.AlternateQuery(query) is { } alternate && !alternate.Equals(query,StringComparison.OrdinalIgnoreCase))
+            rows=await Geocode(alternate,ct);
+        return rows;
+    }
+    private async Task<JsonElement[]> Geocode(string query,CancellationToken ct)
+    {
+        var key="geocode:"+query.Trim().ToLowerInvariant();
+        if(cache.TryGetValue(key,out JsonElement[]? found)) return found!;
         await geocodeGate.WaitAsync(ct);
         try
         {
-            if (cache.TryGetValue(key, out found)) return found!;
-            var delay = nextGeocode - DateTimeOffset.UtcNow;
-            if (delay > TimeSpan.Zero) await Task.Delay(delay, ct);
+            if(cache.TryGetValue(key,out found)) return found!;
+            var delay=nextGeocode-DateTimeOffset.UtcNow;
+            if(delay>TimeSpan.Zero) await Task.Delay(delay,ct);
             try
             {
-                using var json = await GetJson($"{Setting("NominatimUrl").TrimEnd('/')}/search?format=jsonv2&limit=6&q={Uri.EscapeDataString(query)}", ct);
-                var results = json.RootElement.EnumerateArray().Select(p => new Place(
-                    Text(p, "name") ?? Text(p, "display_name")?.Split(',')[0] ?? query,
-                    Text(p, "display_name") ?? query,
-                    double.Parse(p.GetProperty("lat").GetString()!, CultureInfo.InvariantCulture),
-                    double.Parse(p.GetProperty("lon").GetString()!, CultureInfo.InvariantCulture))).ToArray();
-                cache.Set(key, results, TimeSpan.FromDays(1));
-                return results;
+                using var json=await GetJson($"{Setting("NominatimUrl").TrimEnd('/')}/search?format=jsonv2&limit=6&extratags=1&namedetails=1&q={Uri.EscapeDataString(query)}",ct);
+                found=json.RootElement.EnumerateArray().Select(p=>p.Clone()).ToArray();
+                cache.Set(key,found,found.Length==0 ? TimeSpan.FromMinutes(5) : TimeSpan.FromDays(1));return found;
             }
-            finally { nextGeocode = DateTimeOffset.UtcNow.AddSeconds(1.1); }
+            finally {nextGeocode=DateTimeOffset.UtcNow.AddSeconds(1.1);}
         }
-        finally { geocodeGate.Release(); }
+        finally {geocodeGate.Release();}
+    }
+    private static bool ValidGeocodedPoint(JsonElement p) => double.TryParse(Text(p,"lat"),CultureInfo.InvariantCulture,out var lat)
+        && double.TryParse(Text(p,"lon"),CultureInfo.InvariantCulture,out var lon) && TripValidation.ValidCoordinates(lat,lon);
+    public async Task<Campsite[]> NamedCampsites(string query,double latitude,double longitude,int radiusKm,CancellationToken ct)
+    {
+        var rows=await NamedRows(query,ct);List<Campsite> result=[];
+        foreach(var p in rows)
+        {
+            var type=Text(p,"type");var id=OsmId(p);
+            if(type is not ("camp_site" or "caravan_site") || id is null || !ValidGeocodedPoint(p)) continue;
+            var lat=double.Parse(Text(p,"lat")!,CultureInfo.InvariantCulture);var lon=double.Parse(Text(p,"lon")!,CultureInfo.InvariantCulture);
+            var distance=Distance(latitude,longitude,lat,lon);if(distance>radiusKm) continue;
+            var hasTags=p.TryGetProperty("extratags",out var tags) && tags.ValueKind==JsonValueKind.Object;
+            if(hasTags && (Text(tags,"access")=="no" || Text(tags,"disused")=="yes" || Text(tags,"abandoned")=="yes")) continue;
+            var name=Text(p,"name") ?? Text(p,"display_name")?.Split(',')[0] ?? "Unnamed camping";
+            result.Add(names.Enrich(new Campsite(id,name,lat,lon,Math.Round(distance,1),type,
+                hasTags ? SafeWebsite(Text(tags,"website") ?? Text(tags,"contact:website")) : null,
+                hasTags ? Text(tags,"phone") : null,[],hasTags ? Text(tags,"access") : null,Aliases:AliasNames(tags))));
+        }
+        return result.DistinctBy(c=>c.Id).OrderBy(c=>c.DistanceKm).ToArray();
     }
 
     public async Task<Campsite[]> Campsites(double latitude, double longitude, int radiusKm, CancellationToken ct)
@@ -63,7 +91,7 @@ public sealed class MapService(HttpClient http, IConfiguration config, IMemoryCa
                     if (json.RootElement.ValueKind != JsonValueKind.Object || json.RootElement.TryGetProperty("remark", out _) || !json.RootElement.TryGetProperty("elements", out var elements)
                         || elements.ValueKind != JsonValueKind.Array)
                         throw new HttpRequestException("The campsite provider returned an incomplete response.");
-                    found = ParseCampsites(elements, latitude, longitude, radiusKm);
+                    found = ParseCampsites(elements, latitude, longitude, radiusKm).Select(names.Enrich).ToArray();
                     cache.Set(key, found, found.Length == 0 ? TimeSpan.FromMinutes(5) : TimeSpan.FromHours(6));
                     return found;
                 }
@@ -76,7 +104,7 @@ public sealed class MapService(HttpClient http, IConfiguration config, IMemoryCa
             {
                 try
                 {
-                    found = await SearchCampsitesByName(latitude, longitude, radiusKm, ct);
+                    found = (await SearchCampsitesByName(latitude, longitude, radiusKm, ct)).Select(names.Enrich).ToArray();
                     cache.Set(key, found, TimeSpan.FromMinutes(15));
                     return found;
                 }
@@ -153,7 +181,7 @@ public sealed class MapService(HttpClient http, IConfiguration config, IMemoryCa
             results.Add(new Campsite($"{Text(element, "type")}/{element.GetProperty("id").GetInt64()}",
                 Text(tags, "name") ?? "Unnamed campsite", a, b, Math.Round(distance, 1),
                 Text(tags, "tourism") ?? "camp_site", SafeWebsite(Text(tags, "website") ?? Text(tags, "contact:website")),
-                Text(tags, "phone") ?? Text(tags, "contact:phone"), facilities.Distinct().ToArray(), Text(tags, "access")));
+                Text(tags, "phone") ?? Text(tags, "contact:phone"), facilities.Distinct().ToArray(), Text(tags, "access"),Aliases:AliasNames(tags)));
         }
         return results.DistinctBy(c => c.Id).OrderBy(c => c.DistanceKm).Take(150).ToArray();
     }
@@ -230,7 +258,12 @@ public sealed class MapService(HttpClient http, IConfiguration config, IMemoryCa
         response.EnsureSuccessStatusCode();
         return JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
     }
-    private static string? Text(JsonElement element, string property) => element.TryGetProperty(property, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+    private static string[] AliasNames(JsonElement tags) => tags.ValueKind!=JsonValueKind.Object ? [] :
+        new[] {"alt_name","old_name","official_name"}.SelectMany(key=>(Text(tags,key) ?? "").Split(';',StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            .Where(name=>name.Length<=500).Distinct(StringComparer.OrdinalIgnoreCase).Take(8).ToArray();
+    internal static string? OsmId(JsonElement row) => row.TryGetProperty("osm_id",out var id) && id.ValueKind==JsonValueKind.Number && id.TryGetInt64(out var number) && number>0
+        && Text(row,"osm_type") is "node" or "way" or "relation" ? $"{Text(row,"osm_type")}/{number}" : null;
+    internal static string? Text(JsonElement element, string property) => element.TryGetProperty(property, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
     public static string? SafeWebsite(string? value) => Uri.TryCreate(value, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https" ? uri.AbsoluteUri : null;
     public static double Distance(double lat1, double lon1, double lat2, double lon2)
     {

@@ -125,6 +125,7 @@ app.Use(async (context, next) =>
         await Results.Problem("Unable to read or save data. Check the data directory and application logs.", statusCode: 500).ExecuteAsync(context);
     }
 });
+var frontendAssets = new FrontendAssets(app.Environment.WebRootFileProvider);
 app.UseAuthentication();
 app.Use(async (context,next) =>
 {
@@ -136,6 +137,7 @@ app.Use(async (context,next) =>
     {
         context.Response.Redirect("/login.html"); return;
     }
+    if (await frontendAssets.TryServe(context)) return;
     await next(context);
 });
 app.UseDefaultFiles();
@@ -201,10 +203,11 @@ api.MapGet("/campsites", async (double latitude, double longitude, int radiusKm,
     if (!TripValidation.ValidCoordinates(latitude, longitude) || radiusKm is < 1 or > 50) return Results.Problem("Use valid coordinates and a radius between 1 and 50 km.", statusCode: 400);
     return Results.Ok((await search.Search(latitude, longitude, radiusKm, ct)).Campsites);
 }).RequireRateLimiting("discovery");
-api.MapGet("/campsites/search", async (double latitude, double longitude, int radiusKm, CampsiteSearchService search, CancellationToken ct) =>
+api.MapGet("/campsites/search", async (double latitude, double longitude, int radiusKm, CampsiteSearchService search, CancellationToken ct, string? q = null) =>
 {
     if (!TripValidation.ValidCoordinates(latitude, longitude) || radiusKm is < 1 or > 50) return Results.Problem("Use valid coordinates and a radius between 1 and 50 km.", statusCode: 400);
-    return Results.Ok(await search.Search(latitude,longitude,radiusKm,ct));
+    if (q is not null && (q.Trim().Length is < 2 or > 200)) return Results.Problem("Enter a camping name of 2–200 characters.",statusCode:400);
+    return Results.Ok(await search.Search(latitude,longitude,radiusKm,ct,q?.Trim()));
 }).RequireRateLimiting("discovery");
 api.MapGet("/routing/status", async (TomTomRoutingService tomtom, RoutingUsage usage, CancellationToken ct) =>
     Results.Ok(new { tomTomConfigured = tomtom.Configured, usage = await usage.Status(ct) }));

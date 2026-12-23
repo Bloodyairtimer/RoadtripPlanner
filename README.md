@@ -47,6 +47,14 @@ The runtime uses the non-root `app` user. For bind mounts instead of named volum
 - Use **Save changes** (or Ctrl/Cmd+S). The app warns before leaving unsaved work; a version check prevents silently overwriting another tab's edits. On a conflict, export your edits if needed, then reload to get the latest version.
 - Trip settings let you rename, change start/end dates, duplicate, export or delete a trip. Importing an export creates a separate trip.
 
+## Finding a camping by name
+
+In **Find campsites**, typing in **Camping name** filters the current results. Press **Search by name** to run a provider lookup within the selected radius, independently of the initial nearby list. **Show nearby** clears the name and restores the area search. Name matching ignores accents (`Wörthersee` / `Worthersee`) and includes known alternative/former names. Parking and nature spots keep their separate filters; hotels and out-of-radius results are not promoted to campings.
+
+Name searches use the shared, cached/rate-limited OpenStreetMap geocoder plus matching results from Park4Night's nearby guest response. There is no global Park4Night name-search API or guarantee of complete coverage. If a listing is missing, try its town or former name. The general **Add highlight** place search also recognises configured known rebrands.
+
+The `CampsiteNames` configuration contains verified name corrections keyed by an existing OSM ID; it does not invent POIs or coordinates. The initial entry links **Falkensteiner Camping Wörthersee** to OSM `way/43578192`, still returned as **Campingplatz Klagenfurt am Wörthersee**. Its old-name lookup and current website were checked on 23 December 2026 against the [operator](https://www.falkensteinercamping.com/woerthersee) and [Stadtwerke Klagenfurt's announcement](https://www.stw.at/news-presse/falkensteiner-camping-woerthersee-startet-am-1-juni-2026-in-die-erste-saison/). Current/former names stay visible and persist with a saved campsite; coordinates and source links remain provider data. Other rebrands need verified alias data or an upstream listing update.
+
 ## Tentative places and expanded map
 
 Use **Make tentative** on a stop to keep it as an idea without including it in the route. The card stays in place and the map shows a distinct dashed amber **?** marker. Tentative stops are excluded from route requests, kilometres, driving time, planned nights and arrival-date planning. Your notes, stored nights and selected campsite remain available; **Include in route** restores the stop at its original position. Save changes to persist the status. Duplicate and JSON import/export retain it; older trips include all stops by default. Start and finish remain active.
@@ -105,6 +113,10 @@ Identical routes/profiles are cached in memory for six hours; concurrent identic
 
 TomTom tests use documented-response fixtures: parameters, return geometry, profile changes, concurrent caching, quota persistence/month rollover, sanitised failures, cancellation, missing configuration and backward compatibility. No live TomTom request was verified without a user-supplied key.
 
+## Updating the web interface
+
+After rebuilding/updating the container, reload the page. Roam serves its HTML, application scripts, imported planner module and styles with a shared content version. Changed files get new asset URLs and first-party assets must revalidate, preventing a new map button from being paired with old cached JavaScript. Login pages use the same mechanism. An already-open tab still needs a reload after an update.
+
 ## Local development
 
 Install the .NET 10 SDK. No Node build step or database is needed.
@@ -122,7 +134,7 @@ dotnet build RoadtripPlanner.slnx -c Release
 dotnet test RoadtripPlanner.slnx -c Release
 ```
 
-The 89 backend tests cover authentication/authorization, CSRF, invalid credentials, login throttling, server-side logout revocation, absolute session expiry, secure cookies, configuration validation, trip CRUD, multiple trips, endpoint persistence, persisted stop order/nights/campsites across application restarts, concurrent edit conflicts, optional date persistence and date range validation, cross-origin writes, geocoding, campsite provider failover/cache, Park4Night parsing/category filtering/radius handling, conservative duplicate merging, metadata persistence, per-leg routing, road midpoints, ferry validation, split driving sections, and ferry persistence. Thirty-one Node tests cover endpoint order, intermediate stop insertion, route invalidation, duration formatting and road positions by kilometres/percentage (including bends, invalid ranges and date-line crossing), ferry date planning and check-in warnings. Seventeen Playwright browser flows cover login/logout, anonymous access, expired-session edits, planning, campsite selection, persistence, responsive layout, search errors, source filters, saved Park4Night selections, custom-distance stop insertion and campsite searches around the chosen route point, and scheduled/unscheduled ferries with mobile editing. Provider tests use fixtures; they do not depend on live public services. GitHub Actions builds and tests every push/PR, runs the browser flows, builds the Docker image, and smoke-tests HTTP access and persistence through a container restart.
+The 99 backend tests cover authentication/authorization, CSRF, invalid credentials, login throttling, server-side logout revocation, absolute session expiry, secure cookies, configuration validation, trip CRUD, multiple trips, endpoint persistence, persisted stop order/nights/campsites across application restarts, concurrent edit conflicts, optional date persistence and date range validation, cross-origin writes, geocoding, campsite provider failover/cache, Park4Night parsing/category filtering/radius handling, conservative duplicate merging, metadata persistence, per-leg routing, road midpoints, ferry validation, split driving sections, and ferry persistence. Thirty-two Node tests cover endpoint order, intermediate stop insertion, route invalidation, duration formatting and road positions by kilometres/percentage (including bends, invalid ranges and date-line crossing), ferry date planning and check-in warnings. Nineteen Playwright browser flows cover login/logout, anonymous access, expired-session edits, planning, campsite selection, persistence, responsive layout, search errors, source filters, saved Park4Night selections, custom-distance stop insertion and campsite searches around the chosen route point, and scheduled/unscheduled ferries with mobile editing. Provider tests use fixtures; they do not depend on live public services. GitHub Actions builds and tests every push/PR, runs the browser flows, builds the Docker image, and smoke-tests HTTP access and persistence through a container restart.
 
 ```bash
 node --test tests/frontend/*.test.mjs
