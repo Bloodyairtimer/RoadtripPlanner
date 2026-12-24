@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {parseConceptImport,prepareConceptStops,routeSignature,conceptImportExample} from '../../src/RoadtripPlanner/wwwroot/planner.mjs';
+import {parseConceptImport,prepareConceptStops,routeSignature,routeNodes,conceptImportExample} from '../../src/RoadtripPlanner/wwwroot/planner.mjs';
 const location={name:'Annecy',latitude:45.9,longitude:6.13,website:'https://example.com',notes:'Lake'};
 test('AI JSON, fenced JSON, arrays and plain names share one normalized format',()=>{
   const expected=[location];
@@ -25,5 +25,13 @@ test('deduplication keeps input order and respects trip capacity after duplicate
   assert.equal(result.duplicates,2);assert.deepEqual(result.stops.map(s=>s.name),['Nice']);assert.equal(existing.length,1);
   assert.throws(()=>prepareConceptStops([next],Array(100).fill(location),()=> 'new'),/ruimte/);
   assert.equal(prepareConceptStops([location],Array(100).fill(location),()=> 'new').stops.length,0);
-  assert.throws(()=>prepareConceptStops([{name:'Missing'}],[],()=> 'new'),/Kies eerst/);
+  assert.equal(prepareConceptStops([{name:'Missing'}],[],()=> 'new').stops[0].latitude,null);
+});
+
+test('unresolved concepts persist as ideas without phantom map nodes or lost connections',()=>{
+  const {stops,duplicates}=prepareConceptStops([{name:'Unknown'},{name:'Unknown'}],[],()=> 'pending');
+  assert.equal(stops.length,1);assert.equal(duplicates,1);assert.equal(stops[0].latitude,null);assert.equal(stops[0].longitude,null);
+  const trip={startLocation:{name:'Home',latitude:52,longitude:5},endLocation:{name:'End',latitude:48,longitude:4},stops};
+  assert.deepEqual(routeNodes(trip,true).map(n=>n.key),['start','end']);
+  assert.equal(prepareConceptStops([{name:'Unknown'}],stops,()=> 'other').stops.length,0);
 });

@@ -21,8 +21,8 @@ public sealed record Stop
 {
     public Guid Id { get; init; } = Guid.NewGuid();
     public string Name { get; init; } = "";
-    public double Latitude { get; init; }
-    public double Longitude { get; init; }
+    public double? Latitude { get; init; } = 0;
+    public double? Longitude { get; init; } = 0;
     public int Nights { get; init; } = 1;
     public bool IsTentative { get; init; }
     public string? Website { get; init; }
@@ -81,7 +81,7 @@ public static class TripValidation
             return "A trip can have up to 101 ferry crossings.";
         var keys = new List<string>();
         if (trip.StartLocation is not null) keys.Add("start");
-        keys.AddRange(trip.Stops.Select(s => s.Id.ToString()));
+        keys.AddRange(trip.Stops.Where(s => s.Latitude is not null && s.Longitude is not null).Select(s => s.Id.ToString()));
         if (trip.EndLocation is not null) keys.Add("end");
         // Preserve dormant connections while a port is tentative, and allow active
         // connections spanning tentative suggestions. Dormant details are not routed.
@@ -107,7 +107,12 @@ public static class TripValidation
         {
             if (string.IsNullOrWhiteSpace(stop.Name) || stop.Name.Length > 200) return "Each stop needs a name of 1–200 characters.";
             if (InvalidWebsite(stop.Website)) return "Use an optional http(s) website of up to 2,000 characters.";
-            if (!ValidCoordinates(stop.Latitude, stop.Longitude)) return "A stop has invalid coordinates.";
+            if (stop.Latitude is null && stop.Longitude is null)
+            {
+                if (!stop.IsTentative) return "Choose a location before including a stop in the route.";
+            }
+            else if (stop.Latitude is not { } latitude || stop.Longitude is not { } longitude || !ValidCoordinates(latitude, longitude))
+                return "A stop has invalid coordinates.";
             if (stop.Nights is < 0 or > 365) return "Nights must be between 0 and 365.";
             if (stop.Notes is null || stop.Notes.Length > 5000) return "Stop notes can contain up to 5,000 characters.";
             if (stop.Campsite is { } camp && (!ValidCoordinates(camp.Latitude, camp.Longitude)

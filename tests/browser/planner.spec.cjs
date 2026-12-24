@@ -627,8 +627,7 @@ test('bulk AI import appends tentative places, websites and notes without changi
   const before=calls();let placeCalls=0;page.on('request',r=>{if(r.url().includes('/api/places?'))placeCalls++;});
   await page.locator('#import-concepts').click();
   await page.locator('#concept-input').fill(JSON.stringify({concepts:[{...places.Annecy,website:'https://example.com/lake',notes:'Swim here',isTentative:false,nights:8},{...places.Milan,website:'https://example.com/milan'}]}));
-  await page.locator('#concept-preview').click();
-  await expect(page.locator('.concept-row')).toHaveCount(2);
+  await expect(page.locator('#concept-dialog input[type=checkbox]')).toHaveCount(0);
   await page.locator('#concept-add').click();await expect(page.locator('#concept-dialog')).not.toBeVisible();
   await expect(page.locator('#save-state')).toHaveText('All changes saved');
   await expect(page.locator('.tentative-stop')).toHaveCount(2);await expect(page.locator('#summary-distance')).toHaveText('100 km');
@@ -642,15 +641,17 @@ test('bulk AI import appends tentative places, websites and notes without changi
   await page.reload();await expect(page.locator('.stop-card').filter({hasText:'Annecy'}).locator('.stop-website a')).toHaveAttribute('href','https://example.com/updated');
 });
 
-test('name-only import requires choosing a location and invalid JSON leaves the trip untouched',async ({page})=>{
+test('direct name import retains every idea and resolves missing locations later',async ({page})=>{
   await fixtures(page);await newTrip(page);await page.locator('#import-concepts').click();
-  await page.locator('#concept-input').fill('{bad}');await page.locator('#concept-preview').click();await expect(page.locator('#concept-error')).toContainText('Ongeldige JSON');await expect(page.locator('#concept-add')).toBeDisabled();
-  await page.locator('#concept-input').fill('Annecy\nUnknown');await page.locator('#concept-preview').click();await expect(page.locator('#concept-add')).toBeDisabled();
-  await page.locator('[data-concept-search="0"]').click();
-  await page.locator('[data-concept-result="0"]').selectOption('0');
-  await page.locator('[data-concept-search="1"]').click();await expect(page.locator('#concept-results')).toContainText('Niets gevonden');
-  await page.locator('#concept-add').click();await expect(page.locator('#save-state')).toHaveText('All changes saved');
-  await expect(page.locator('.stop-card')).toHaveCount(1);await expect(page.locator('.stop-card h3')).toHaveText('Annecy');
+  await page.locator('#concept-input').fill('{bad}');await page.locator('#concept-add').click();await expect(page.locator('#concept-error')).toContainText('Ongeldige JSON');await expect(page.locator('.stop-card')).toHaveCount(0);
+  await page.locator('#concept-input').fill('Annecy\nUnknown');await page.locator('#concept-add').click();
+  await expect(page.locator('#concept-dialog')).not.toBeVisible();await expect(page.locator('#save-state')).toHaveText('All changes saved');
+  await expect(page.locator('.tentative-stop')).toHaveCount(2);await expect(page.locator('.map-stop')).toHaveCount(1);
+  await page.reload();await expect(page.locator('.tentative-stop')).toHaveCount(2);
+  const unknown=page.locator('.stop-card').filter({hasText:'Unknown'});await expect(unknown).toContainText('Locatie nog bepalen');
+  await unknown.locator('.tentative-toggle').click();await choosePlace(page,'Nice');
+  await expect(page.locator('.tentative-stop')).toHaveCount(2);await expect(page.locator('.map-stop')).toHaveCount(2);
+  await page.locator('#save-trip').click();await expect(page.locator('#save-state')).toHaveText('All changes saved');
 });
 
 test('website editing retains the campsite and supports start and finish links',async ({page})=>{
@@ -670,11 +671,33 @@ test('website editing retains the campsite and supports start and finish links',
 
 test('import failure keeps unsaved concepts for retry and the mobile dialog fits',async ({page})=>{
   await fixtures(page);await newTrip(page);await page.setViewportSize({width:390,height:844});
-  await page.locator('#import-concepts').click();await page.locator('#concept-input').fill(JSON.stringify([{...places.Annecy,notes:'Lake day',website:'https://example.com'}]));await page.locator('#concept-preview').click();
-  await expect(page.locator('.concept-row')).toHaveCount(1);
+  await page.locator('#import-concepts').click();await page.locator('#concept-input').fill(JSON.stringify([{...places.Annecy,notes:'Lake day',website:'https://example.com'}]));
+  await expect(page.locator('#concept-dialog input[type=checkbox]')).toHaveCount(0);
   const bounds=await page.locator('#concept-dialog').boundingBox();expect(bounds.x).toBeGreaterThanOrEqual(0);expect(bounds.x+bounds.width).toBeLessThanOrEqual(391);
   await page.screenshot({path:'../../TestResults/concept-import-mobile.png'});
   await page.route('**/api/trips/*',async r=>r.request().method()==='PUT' ? r.fulfill({status:503,json:{detail:'Storage unavailable'}}) : r.continue());
   await page.locator('#concept-add').click();await expect(page.locator('#toast')).toContainText('Storage unavailable');await expect(page.locator('#save-state')).toHaveText('Unsaved changes');await expect(page.locator('.tentative-stop')).toHaveCount(1);
   await page.unroute('**/api/trips/*');await page.locator('#save-trip').click();await expect(page.locator('#save-state')).toHaveText('All changes saved');await page.reload();await expect(page.locator('.tentative-stop')).toHaveCount(1);
+});
+
+test('ambiguous and unavailable geocoding never block importing all concepts',async ({page})=>{
+  await fixtures(page);await newTrip(page);
+  await page.route('**/api/places?*',r=>new URL(r.request().url()).searchParams.get('q')==='Ambiguous' ? r.fulfill({json:[places.Annecy,places.Nice]}) : r.fulfill({status:429,json:{detail:'Wait a minute'}}));
+  await page.locator('#import-concepts').click();await page.locator('#concept-input').fill('Ambiguous\nLimited\nNot searched');await page.locator('#concept-add').click();
+  await expect(page.locator('#concept-dialog')).not.toBeVisible();await expect(page.locator('#save-state')).toHaveText('All changes saved');
+  await expect(page.locator('.tentative-stop')).toHaveCount(3);await expect(page.locator('.map-stop')).toHaveCount(0);
+  await expect(page.locator('.stop-date').filter({hasText:'Locatie nog bepalen'})).toHaveCount(3);
+});
+
+test('import file needs one click and stopping lookup still adds every idea',async ({page})=>{
+  await fixtures(page);await newTrip(page);
+  let release;const gate=new Promise(resolve=>release=resolve);
+  await page.route('**/api/places?*',async r=>{await gate;await r.fulfill({json:[places.Nice]}).catch(()=>{});});
+  await page.locator('#import-concepts').click();
+  await page.locator('#concept-file').setInputFiles({name:'concepts.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify({concepts:[{name:'Unknown one'},{name:'Unknown two'}]}))});
+  await expect(page.locator('#concept-input')).toHaveValue(/Unknown one/);await page.locator('#concept-add').click();
+  await expect(page.locator('#concept-status')).toContainText('Unknown one');
+  await page.locator('#concept-cancel-search').click();release();
+  await expect(page.locator('#concept-dialog')).not.toBeVisible();await expect(page.locator('#save-state')).toHaveText('All changes saved');await expect(page.locator('.tentative-stop')).toHaveCount(2);
+  await expect(page.locator('.map-stop')).toHaveCount(0);
 });

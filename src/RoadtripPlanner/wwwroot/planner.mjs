@@ -4,7 +4,7 @@ export function routeNodes(trip, includeTentative = false) {
   const nodes = [];
   if (trip.startLocation) nodes.push({...trip.startLocation, key:'start', kind:'start', stopIndex:-1});
   for (const [i, stop] of trip.stops.entries())
-    if (includeTentative || !stop.isTentative) nodes.push({...stop, key:stop.id, kind:'stop', stopIndex:i});
+    if ((includeTentative || !stop.isTentative) && stop.latitude !== null && stop.longitude !== null) nodes.push({...stop, key:stop.id, kind:'stop', stopIndex:i});
   if (trip.endLocation) nodes.push({...trip.endLocation, key:'end', kind:'end', stopIndex:trip.stops.length});
   return nodes;
 }
@@ -187,14 +187,13 @@ export function parseConceptImport(text) {
   });
 }
 export function prepareConceptStops(concepts,existing,makeId) {
-  const key=s=>`${campNameKey(s.name).replace(/\s+/g,' ')}|${s.latitude.toFixed(5)}|${s.longitude.toFixed(5)}`;
+  const key=s=>`${campNameKey(s.name).replace(/\s+/g,' ')}|${s.latitude?.toFixed(5) ?? 'pending'}|${s.longitude?.toFixed(5) ?? 'pending'}`;
   const seen=new Set(existing.map(key));const stops=[];let duplicates=0;
   for(const entry of concepts) {
     const item=parseConceptImport(JSON.stringify([entry]))[0];
-    if(item.latitude===null) throw new RangeError(`Kies eerst een locatie voor ${item.name}.`);
     if(seen.has(key(item))) {duplicates++;continue;}seen.add(key(item));
     stops.push({id:makeId(),...item,nights:0,isTentative:true,campsite:null});
   }
-  if(existing.length+stops.length>100) throw new RangeError(`Deze trip heeft ruimte voor ${100-existing.length} extra plaatsen. Selecteer minder concepten.`);
+  if(existing.length+stops.length>100) throw new RangeError(`Deze trip heeft ruimte voor ${100-existing.length} extra plaatsen. Importeer een kleinere lijst.`);
   return {stops,duplicates};
 }
