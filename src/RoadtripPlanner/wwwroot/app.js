@@ -576,9 +576,9 @@ function renderMap(fit = false) {
   routeNodes(state.trip,true).forEach(s => {
     if (sharedEndpoint && s.kind === 'start') return;
     const endpoint = s.kind !== 'stop';
-    const marker = L.marker([s.latitude,s.longitude],{title:`${s.isTentative ? 'Voorlopig · ' : ''}${s.name}`,icon:L.divIcon({className:`map-stop ${endpoint ? `map-${s.kind}` : ''} ${s.isTentative ? 'map-tentative' : ''} ${s.key === state.selected ? 'is-selected' : ''}`,html:endpoint ? (s.kind === 'start' ? 'S' : sharedEndpoint ? 'S/F' : 'F') : s.isTentative ? '?' : String(plannedStops(state.trip).findIndex(p=>p.id===s.key)+1),iconSize:[32,32],iconAnchor:[16,16]})}).addTo(stopLayer);
-    if (s.isTentative) marker.bindTooltip(`<span>${esc(`Voorlopig · ${s.name}`)}</span>`,{permanent:true,direction:'top',offset:[0,-14],className:'map-tentative-label',opacity:1});
-    else marker.bindTooltip(esc(`${endpoint ? s.kind === 'start' ? 'Start: ' : sharedEndpoint ? 'Start & finish: ' : 'Finish: ' : ''}${s.name}`));
+    const marker = L.marker([s.latitude,s.longitude],{title:s.isTentative ? '' : s.name,icon:L.divIcon({className:`map-stop ${endpoint ? `map-${s.kind}` : ''} ${s.isTentative ? 'map-tentative' : ''} ${s.key === state.selected ? 'is-selected' : ''}`,html:endpoint ? (s.kind === 'start' ? 'S' : sharedEndpoint ? 'S/F' : 'F') : s.isTentative ? '?' : String(plannedStops(state.trip).findIndex(p=>p.id===s.key)+1),iconSize:[32,32],iconAnchor:[16,16]})}).addTo(stopLayer);
+    marker.getElement()?.setAttribute('aria-label',`${s.isTentative ? 'Voorlopig · ' : ''}${s.name}`);
+    if (!s.isTentative) marker.bindTooltip(esc(`${endpoint ? s.kind === 'start' ? 'Start: ' : sharedEndpoint ? 'Start & finish: ' : 'Finish: ' : ''}${s.name}`));
     if (!endpoint) {
       const popup=document.createElement('div'); popup.className='map-place-popup';
       const name=document.createElement('strong'); name.textContent=s.name; popup.append(name);

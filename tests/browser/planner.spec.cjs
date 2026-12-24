@@ -590,7 +590,7 @@ test('search a camping by name rather than only filtering the initial nearby lis
   await page.reload();await expect(page.locator('.selected-camp')).toContainText('Falkensteiner Camping Wörthersee');
 });
 
-test('tentative map labels stay visible and the route status can be changed on the map',async ({page})=>{
+test('tentative names appear only on click while all markers and the route stay visible',async ({page})=>{
   const errors=[];page.on('pageerror',e=>errors.push(e.message));await fixtures(page);await newTrip(page);
   await page.locator('#set-start').click();await choosePlace(page,'Ermelo');
   await page.locator('#set-end').click();await choosePlace(page,'Nice');
@@ -600,21 +600,29 @@ test('tentative map labels stay visible and the route status can be changed on t
   await expect(page.locator('.map-place-popup')).toContainText('Opgenomen in route');
   await page.locator('.map-place-popup').getByRole('button',{name:'Voorlopig maken',exact:true}).click();
   await expect(page.locator('#summary-distance')).toHaveText('100 km');
-  await expect(page.locator('.map-tentative-label')).toHaveCount(1);
-  await expect(page.locator('.map-tentative-label')).toBeVisible();
-  await expect(page.locator('.map-tentative-label')).toHaveText('Voorlopig · Milan');
-  await expect(page.locator('.map-tentative')).toHaveAttribute('title','Voorlopig · Milan');
+  await page.locator('#import-concepts').click();
+  await page.locator('#concept-input').fill(JSON.stringify({concepts:[places.Annecy,{name:'Innsbruck',latitude:47.27,longitude:11.4},{name:'Salzburg',latitude:47.8,longitude:13}]}));
+  await page.locator('#concept-add').click();await expect(page.locator('#save-state')).toHaveText('All changes saved');
+  await expect(page.locator('.map-tentative')).toHaveCount(4);
+  await expect(page.locator('.map-tentative-label')).toHaveCount(0);
+  await expect(page.locator('.map-place-popup')).toHaveCount(0);
+  const milan=page.locator('.map-tentative[aria-label="Voorlopig · Milan"]');
+  await expect(milan).toHaveJSProperty('title','');
+  await milan.hover();await expect(page.locator('.leaflet-tooltip')).toHaveCount(0);
+  await milan.click();await expect(page.locator('.map-place-popup strong')).toHaveText('Milan');
+  await expect(page.locator('.map-place-popup')).toContainText('Voorlopig · Niet in route');
+  await page.locator('.leaflet-popup-close-button').click();
+  await page.locator('.map-tentative[aria-label="Voorlopig · Annecy"]').click();
+  await expect(page.locator('.map-place-popup')).toHaveCount(1);await expect(page.locator('.map-place-popup strong')).toHaveText('Annecy');
+  await page.locator('.leaflet-popup-close-button').click();await expect(page.locator('.map-place-popup')).toHaveCount(0);
   await page.setViewportSize({width:390,height:844});
   await page.locator('#expand-map').click();
-  await expect(page.locator('.map-tentative-label')).toHaveCount(1);
-  await expect(page.locator('.map-tentative-label')).toBeVisible();
-  await page.screenshot({path:'../../TestResults/tentative-map-label-mobile.png',fullPage:false});
-  await page.locator('.map-tentative').click();
-  await expect(page.locator('.map-place-popup')).toContainText('Voorlopig · Niet in route');
+  await expect(page.locator('.map-tentative')).toHaveCount(4);await expect(page.locator('.map-tentative-label')).toHaveCount(0);
+  await page.screenshot({path:'../../TestResults/tentative-map-click-mobile.png',fullPage:false});
+  await milan.click();await expect(page.locator('.map-place-popup strong')).toHaveText('Milan');
   await page.locator('.map-place-popup').getByRole('button',{name:'Opnemen in route',exact:true}).click();
   await expect(page.locator('#summary-distance')).toHaveText('200 km');
-  await expect(page.locator('.map-tentative-label')).toHaveCount(0);
-  await expect(page.locator('.route-leg')).toHaveCount(2);
+  await expect(page.locator('.map-tentative')).toHaveCount(3);await expect(page.locator('.route-leg')).toHaveCount(2);
   await page.locator('#expand-map').click();expect(errors).toEqual([]);
 });
 
