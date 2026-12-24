@@ -25,11 +25,12 @@ public sealed record Stop
     public double Longitude { get; init; }
     public int Nights { get; init; } = 1;
     public bool IsTentative { get; init; }
+    public string? Website { get; init; }
     public string Notes { get; init; } = "";
     public Campsite? Campsite { get; init; }
 }
 
-public sealed record Place(string Name, string Description, double Latitude, double Longitude);
+public sealed record Place(string Name, string Description, double Latitude, double Longitude, string? Website = null);
 public sealed record Campsite(string Id, string Name, double Latitude, double Longitude,
     double DistanceKm, string Type, string? Website, string? Phone, string[] Facilities, string? Access = null,
     string Source = "OpenStreetMap", string? SourceUrl = null, double? Rating = null,
@@ -69,7 +70,7 @@ public static class TripValidation
         if (ValidateCamper(trip.Camper) is { } camperError) return camperError;
         foreach (var endpoint in new[] { trip.StartLocation, trip.EndLocation })
             if (endpoint is not null && (string.IsNullOrWhiteSpace(endpoint.Name) || endpoint.Name.Length > 200
-                || (endpoint.Description?.Length ?? 0) > 1000 || !ValidCoordinates(endpoint.Latitude, endpoint.Longitude)))
+                || (endpoint.Description?.Length ?? 0) > 1000 || InvalidWebsite(endpoint.Website) || !ValidCoordinates(endpoint.Latitude, endpoint.Longitude)))
                 return "Start and end locations need a name and valid coordinates.";
         if (trip.Notes is null || trip.Notes.Length > 10000) return "Trip notes can contain up to 10,000 characters.";
         if (trip.Stops is null || trip.Stops.Count > 100) return "A trip can have up to 100 stops.";
@@ -105,6 +106,7 @@ public static class TripValidation
         foreach (var stop in trip.Stops)
         {
             if (string.IsNullOrWhiteSpace(stop.Name) || stop.Name.Length > 200) return "Each stop needs a name of 1–200 characters.";
+            if (InvalidWebsite(stop.Website)) return "Use an optional http(s) website of up to 2,000 characters.";
             if (!ValidCoordinates(stop.Latitude, stop.Longitude)) return "A stop has invalid coordinates.";
             if (stop.Nights is < 0 or > 365) return "Nights must be between 0 and 365.";
             if (stop.Notes is null || stop.Notes.Length > 5000) return "Stop notes can contain up to 5,000 characters.";
@@ -126,6 +128,8 @@ public static class TripValidation
         }
         return null;
     }
+
+    private static bool InvalidWebsite(string? website) => website is not null && (website.Length>2000 || MapService.SafeWebsite(website) is null);
 
     public static string? ValidatePreferences(RoutePreferences? preferences) => preferences is not null &&
         (preferences.Optimization is not ("fastest" or "shortest") || preferences.Alternative is < 0 or > 2)

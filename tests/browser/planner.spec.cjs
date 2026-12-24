@@ -617,3 +617,64 @@ test('tentative map labels stay visible and the route status can be changed on t
   await expect(page.locator('.route-leg')).toHaveCount(2);
   await page.locator('#expand-map').click();expect(errors).toEqual([]);
 });
+
+test('bulk AI import appends tentative places, websites and notes without changing route',async ({page})=>{
+  const calls=await fixtures(page);await newTrip(page);
+  await page.locator('#set-start').click();await choosePlace(page,'Ermelo');
+  await page.locator('#set-end').click();await choosePlace(page,'Nice');
+  await expect(page.locator('#summary-distance')).toHaveText('100 km');
+  await page.locator('#save-trip').click();await expect(page.locator('#save-state')).toHaveText('All changes saved');
+  const before=calls();let placeCalls=0;page.on('request',r=>{if(r.url().includes('/api/places?'))placeCalls++;});
+  await page.locator('#import-concepts').click();
+  await page.locator('#concept-input').fill(JSON.stringify({concepts:[{...places.Annecy,website:'https://example.com/lake',notes:'Swim here',isTentative:false,nights:8},{...places.Milan,website:'https://example.com/milan'}]}));
+  await page.locator('#concept-preview').click();
+  await expect(page.locator('.concept-row')).toHaveCount(2);
+  await page.locator('#concept-add').click();await expect(page.locator('#concept-dialog')).not.toBeVisible();
+  await expect(page.locator('#save-state')).toHaveText('All changes saved');
+  await expect(page.locator('.tentative-stop')).toHaveCount(2);await expect(page.locator('#summary-distance')).toHaveText('100 km');
+  expect(calls()).toBe(before);expect(placeCalls).toBe(0);
+  await page.reload();await expect(page.locator('.tentative-stop')).toHaveCount(2);
+  const card=page.locator('.stop-card').filter({hasText:'Annecy'});
+  await expect(card.locator('.stop-notes')).toHaveValue('Swim here');await expect(card.locator('.nights-control input')).toHaveValue('0');
+  await expect(card.locator('.stop-website a')).toHaveAttribute('href','https://example.com/lake');
+  await card.getByRole('button',{name:'Website wijzigen'}).click();await page.locator('#place-website').fill('https://example.com/updated');
+  await page.locator('#place-website-save').click();await page.locator('#save-trip').click();await expect(page.locator('#save-state')).toHaveText('All changes saved');
+  await page.reload();await expect(page.locator('.stop-card').filter({hasText:'Annecy'}).locator('.stop-website a')).toHaveAttribute('href','https://example.com/updated');
+});
+
+test('name-only import requires choosing a location and invalid JSON leaves the trip untouched',async ({page})=>{
+  await fixtures(page);await newTrip(page);await page.locator('#import-concepts').click();
+  await page.locator('#concept-input').fill('{bad}');await page.locator('#concept-preview').click();await expect(page.locator('#concept-error')).toContainText('Ongeldige JSON');await expect(page.locator('#concept-add')).toBeDisabled();
+  await page.locator('#concept-input').fill('Annecy\nUnknown');await page.locator('#concept-preview').click();await expect(page.locator('#concept-add')).toBeDisabled();
+  await page.locator('[data-concept-search="0"]').click();
+  await page.locator('[data-concept-result="0"]').selectOption('0');
+  await page.locator('[data-concept-search="1"]').click();await expect(page.locator('#concept-results')).toContainText('Niets gevonden');
+  await page.locator('#concept-add').click();await expect(page.locator('#save-state')).toHaveText('All changes saved');
+  await expect(page.locator('.stop-card')).toHaveCount(1);await expect(page.locator('.stop-card h3')).toHaveText('Annecy');
+});
+
+test('website editing retains the campsite and supports start and finish links',async ({page})=>{
+  const calls=await fixtures(page);await newTrip(page);
+  await page.locator('#set-start').click();await page.locator('#place-website').fill('https://example.com/start');await choosePlace(page,'Ermelo');
+  await page.locator('#return-home').click();await expect(page.locator('#end-website')).toHaveAttribute('href','https://example.com/start');
+  await page.locator('#add-place').click();await choosePlace(page,'Nice');
+  await expect(page.locator('#summary-distance')).toHaveText('200 km');
+  await page.locator('.stop-card').getByRole('button',{name:'Find campsites'}).click();await page.getByRole('button',{name:'Stay here',exact:true}).click();await page.locator('[data-close="camp-dialog"]').click();
+  const before=calls();await page.locator('.stop-card').getByRole('button',{name:'+ Website',exact:true}).click();
+  await page.locator('#place-website').fill('javascript:alert(1)');await page.locator('#place-website-save').click();await expect(page.locator('#place-dialog')).toBeVisible();
+  await page.locator('#place-website').fill('https://example.com/nice');await page.locator('#place-website-save').click();
+  await expect(page.locator('.selected-camp')).toContainText('Sunny Coast Camping');await expect(page.locator('.stop-website a')).toHaveAttribute('href','https://example.com/nice');expect(calls()).toBe(before);
+  await page.locator('#save-trip').click();await expect(page.locator('#save-state')).toHaveText('All changes saved');await page.reload();await expect(page.locator('.selected-camp')).toContainText('Sunny Coast Camping');
+  await page.locator('.stop-card').getByRole('button',{name:'Website wijzigen'}).click();await page.locator('#place-website').fill('');await page.locator('#place-website-save').click();await expect(page.locator('.stop-website a')).toHaveCount(0);
+});
+
+test('import failure keeps unsaved concepts for retry and the mobile dialog fits',async ({page})=>{
+  await fixtures(page);await newTrip(page);await page.setViewportSize({width:390,height:844});
+  await page.locator('#import-concepts').click();await page.locator('#concept-input').fill(JSON.stringify([{...places.Annecy,notes:'Lake day',website:'https://example.com'}]));await page.locator('#concept-preview').click();
+  await expect(page.locator('.concept-row')).toHaveCount(1);
+  const bounds=await page.locator('#concept-dialog').boundingBox();expect(bounds.x).toBeGreaterThanOrEqual(0);expect(bounds.x+bounds.width).toBeLessThanOrEqual(391);
+  await page.screenshot({path:'../../TestResults/concept-import-mobile.png'});
+  await page.route('**/api/trips/*',async r=>r.request().method()==='PUT' ? r.fulfill({status:503,json:{detail:'Storage unavailable'}}) : r.continue());
+  await page.locator('#concept-add').click();await expect(page.locator('#toast')).toContainText('Storage unavailable');await expect(page.locator('#save-state')).toHaveText('Unsaved changes');await expect(page.locator('.tentative-stop')).toHaveCount(1);
+  await page.unroute('**/api/trips/*');await page.locator('#save-trip').click();await expect(page.locator('#save-state')).toHaveText('All changes saved');await page.reload();await expect(page.locator('.tentative-stop')).toHaveCount(1);
+});

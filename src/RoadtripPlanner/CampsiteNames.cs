@@ -23,7 +23,8 @@ public sealed class CampsiteNames(IConfiguration config)
         var name=MapService.Text(row,"name") ?? MapService.Text(row,"display_name")?.Split(',')[0] ?? query;
         var entry=entries.FirstOrDefault(e=>e.OsmId==id);
         return new Place(entry?.Name ?? name,(entry is null ? "" : $"Also listed as {name}. ")+(MapService.Text(row,"display_name") ?? query),
-            double.Parse(row.GetProperty("lat").GetString()!,CultureInfo.InvariantCulture),double.Parse(row.GetProperty("lon").GetString()!,CultureInfo.InvariantCulture));
+            double.Parse(row.GetProperty("lat").GetString()!,CultureInfo.InvariantCulture),double.Parse(row.GetProperty("lon").GetString()!,CultureInfo.InvariantCulture),
+            MapService.SafeWebsite(entry?.Website ?? (row.TryGetProperty("extratags",out var tags) && tags.ValueKind==System.Text.Json.JsonValueKind.Object ? MapService.Text(tags,"website") ?? MapService.Text(tags,"contact:website") : null)));
     }
     public static bool Matches(Campsite camp,string query) => Key(camp.Name).Contains(Key(query)) || (camp.Aliases ?? []).Any(n=>Key(n).Contains(Key(query)));
     public static string Key(string value) => string.Concat(value.Normalize(NormalizationForm.FormD)

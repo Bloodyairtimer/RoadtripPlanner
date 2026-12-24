@@ -161,3 +161,40 @@ function connectionPairs(trip) {
 export function plannedStops(trip) { return (trip?.stops ?? []).filter(s => !s.isTentative); }
 
 export function campNameKey(value) {return String(value ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replaceAll('ß','ss').trim();}
+
+export const conceptImportExample = JSON.stringify({concepts:[{name:'Campingnaam, plaats, land',website:'https://example.com',notes:'Korte toelichting'}]},null,2);
+export const conceptImportPrompt = 'Geef de onderstaande locaties als uitsluitend geldige JSON voor Roam (geen Markdown): '+conceptImportExample+'. Maximaal 50 concepten. name is verplicht. website en notes zijn optioneel. Voeg alleen betrouwbare latitude en longitude als decimale getallen toe; laat beide weg als ze onbekend zijn. Verzin geen coördinaten of websites. Voeg geen trip-ID, route, isTentative of andere velden toe.';
+export function parseConceptImport(text) {
+  if(typeof text!=='string' || text.length>200000) throw new RangeError('Gebruik maximaal 200.000 tekens.');
+  const clean=text.replace(/^\uFEFF/,'').trim().replace(/^```(?:json)?\s*\n([\s\S]*?)\n```$/i,'$1').trim();
+  let records;
+  if(clean.startsWith('{') || clean.startsWith('[')) {
+    let data;try {data=JSON.parse(clean);} catch {throw new RangeError('Ongeldige JSON. Controleer komma’s, haakjes en dubbele aanhalingstekens.');}
+    records=Array.isArray(data) ? data : data?.concepts;
+    if(!Array.isArray(records)) throw new RangeError('Gebruik {"concepts":[...]} of een JSON-lijst.');
+  } else records=clean.split(/\r?\n/).map(name=>name.trim()).filter(Boolean).map(name=>({name}));
+  if(records.length<1 || records.length>50) throw new RangeError('Voeg 1–50 concepten per keer toe.');
+  return records.map((row,index)=>{
+    const fail=message=>{throw new RangeError(`Regel ${index+1}: ${message}`);};
+    if(!row || typeof row!=='object' || Array.isArray(row) || typeof row.name!=='string' || !row.name.trim() || row.name.trim().length>200) fail('name moet 1–200 tekens bevatten.');
+    const hasLat=row.latitude!==undefined && row.latitude!==null, hasLon=row.longitude!==undefined && row.longitude!==null;
+    if(hasLat!==hasLon || hasLat && (!Number.isFinite(row.latitude) || !Number.isFinite(row.longitude) || Math.abs(row.latitude)>90 || Math.abs(row.longitude)>180)) fail('geef beide coördinaten als geldige getallen, of laat ze allebei weg.');
+    if(row.notes!==undefined && row.notes!==null && (typeof row.notes!=='string' || row.notes.length>5000)) fail('notes mag maximaal 5.000 tekens bevatten.');
+    const website=row.website ?? null;
+    if(website!==null && (typeof website!=='string' || website.length>2000)) fail('website is een optionele http(s)-URL van maximaal 2.000 tekens.');
+    if(website?.trim()) {try {if(!['http:','https:'].includes(new URL(website.trim()).protocol)) fail('gebruik een http(s)-website.');} catch {fail('gebruik een geldige http(s)-website.');}}
+    return {name:row.name.trim(),latitude:hasLat ? row.latitude : null,longitude:hasLon ? row.longitude : null,website:website?.trim() || null,notes:row.notes ?? ''};
+  });
+}
+export function prepareConceptStops(concepts,existing,makeId) {
+  const key=s=>`${campNameKey(s.name).replace(/\s+/g,' ')}|${s.latitude.toFixed(5)}|${s.longitude.toFixed(5)}`;
+  const seen=new Set(existing.map(key));const stops=[];let duplicates=0;
+  for(const entry of concepts) {
+    const item=parseConceptImport(JSON.stringify([entry]))[0];
+    if(item.latitude===null) throw new RangeError(`Kies eerst een locatie voor ${item.name}.`);
+    if(seen.has(key(item))) {duplicates++;continue;}seen.add(key(item));
+    stops.push({id:makeId(),...item,nights:0,isTentative:true,campsite:null});
+  }
+  if(existing.length+stops.length>100) throw new RangeError(`Deze trip heeft ruimte voor ${100-existing.length} extra plaatsen. Selecteer minder concepten.`);
+  return {stops,duplicates};
+}

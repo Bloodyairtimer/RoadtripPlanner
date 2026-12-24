@@ -1,4 +1,4 @@
-import {routeNodes, routeSignature, insertionIndex, formatDriving, campsiteSources, campsiteType, matchesCampsite, defaultCamperProfile, pointAlongLeg, ferryForLeg, ferryRouteLegs, pruneFerries, itineraryPlan, routeChoiceForLeg, routeChoiceRequests, pruneRouteChoices, routeEvidence, plannedStops} from './planner.mjs?v=__ROAM_ASSET_VERSION__';
+import {routeNodes, routeSignature, insertionIndex, formatDriving, campsiteSources, campsiteType, matchesCampsite, defaultCamperProfile, pointAlongLeg, ferryForLeg, ferryRouteLegs, pruneFerries, itineraryPlan, routeChoiceForLeg, routeChoiceRequests, pruneRouteChoices, routeEvidence, plannedStops, conceptImportExample, conceptImportPrompt, parseConceptImport, prepareConceptStops} from './planner.mjs?v=__ROAM_ASSET_VERSION__';
 const $ = id => document.getElementById(id);
 const state = { trips: [], trip: null, selected: null, selectedLeg: null, dirty: false, busy: false, camps: [], campStop: null, route: null, routeKey: null, routing: false, routeError: null, campWarnings: [], campError: null, campLoading: false, placeTarget: null, insertLeg: null, insertUnit: 'percent', mapInsert: null };
 let csrfToken, ferryIndex, choiceIndex, choiceRequest = 0, choiceController, choiceResults = [], choicePreferences, travelCatalog, manualCountry = '';
@@ -85,6 +85,7 @@ function render() {
 function renderEndpoints() {
   $('start-label').textContent = state.trip.startLocation?.name ?? 'Choose your starting point';
   $('end-label').textContent = state.trip.endLocation?.name ?? 'Choose your finish';
+  for (const kind of ['start','end']) { const url=safeUrl(state.trip[kind+'Location']?.website); $(kind+'-website').hidden=!url; $(kind+'-website').href=url ?? '#'; }
   $('return-home').disabled = !state.trip.startLocation;
   $('clear-endpoints').disabled = !state.trip.startLocation && !state.trip.endLocation;
 }
@@ -150,7 +151,7 @@ function renderStops() {
   html += state.trip.stops.map((s,i) => {
     const arrival = plan.arrivals[s.id];
     const nodeIndex = nodes.findIndex(n => n.key === s.id);
-    return (nodeIndex > 0 ? legMarkup(nodeIndex-1) : '') + `<article class="stop-card ${s.isTentative ? 'tentative-stop' : ''} ${s.id === state.selected ? 'selected' : ''}" data-stop="${s.id}"><span class="stop-number">${s.isTentative ? '?' : plannedStops(state.trip).findIndex(p=>p.id===s.id)+1}</span><div class="stop-top"><div><h3 tabindex="0" data-focus-stop="${s.id}">${esc(s.name)}</h3><div class="stop-date">${s.isTentative ? 'Tentative · Not on route' : `${arrival ? esc(new Intl.DateTimeFormat(undefined,{dateStyle:'medium'}).format(arrival)) : 'Date to be decided'} · ${s.nights === 0 ? 'Day visit' : `${s.nights} night${s.nights === 1 ? '' : 's'}`}`}</div></div><div class="reorder"><span class="drag-handle" draggable="true" aria-hidden="true" title="Drag to reorder">⠿</span><button data-action="edit" aria-label="Change ${esc(s.name)} location" title="Change location">✎</button><button data-action="up" aria-label="Move ${esc(s.name)} earlier" ${i === 0 ? 'disabled' : ''}>↑</button><button data-action="down" aria-label="Move ${esc(s.name)} later" ${i === state.trip.stops.length-1 ? 'disabled' : ''}>↓</button><button data-action="remove" aria-label="Remove ${esc(s.name)}">×</button></div></div><div class="stop-status"><button class="tentative-toggle" data-action="tentative" aria-pressed="${!!s.isTentative}" aria-label="${s.isTentative ? 'Include' : 'Make'} ${esc(s.name)} ${s.isTentative ? 'in route' : 'tentative'}">${s.isTentative ? '+ Include in route' : '◇ Make tentative'}</button></div><div class="stop-fields"><label class="nights-control" style="margin:0">☾ <input type="number" min="0" max="365" value="${s.nights}" data-field="nights" aria-label="Nights in ${esc(s.name)}"> nights</label><button class="camp-button" data-action="camp">♧ ${s.campsite ? 'Change campsite' : 'Find campsites'}</button></div>${s.campsite ? `<div class="selected-camp"><div><strong>♧ ${esc(s.campsite.name)}</strong><small>${s.campsite.distanceKm} km from stop · ${esc(campsiteType(s.campsite))}</small></div><button data-action="clear-camp" aria-label="Remove campsite">×</button></div>` : ''}<textarea class="stop-notes" rows="1" maxlength="5000" data-field="notes" aria-label="Notes for ${esc(s.name)}" placeholder="A little note for this stop…">${esc(s.notes)}</textarea></article>`;
+    return (nodeIndex > 0 ? legMarkup(nodeIndex-1) : '') + `<article class="stop-card ${s.isTentative ? 'tentative-stop' : ''} ${s.id === state.selected ? 'selected' : ''}" data-stop="${s.id}"><span class="stop-number">${s.isTentative ? '?' : plannedStops(state.trip).findIndex(p=>p.id===s.id)+1}</span><div class="stop-top"><div><h3 tabindex="0" data-focus-stop="${s.id}">${esc(s.name)}</h3><div class="stop-date">${s.isTentative ? 'Tentative · Not on route' : `${arrival ? esc(new Intl.DateTimeFormat(undefined,{dateStyle:'medium'}).format(arrival)) : 'Date to be decided'} · ${s.nights === 0 ? 'Day visit' : `${s.nights} night${s.nights === 1 ? '' : 's'}`}`}</div></div><div class="reorder"><span class="drag-handle" draggable="true" aria-hidden="true" title="Drag to reorder">⠿</span><button data-action="edit" aria-label="Change ${esc(s.name)} location" title="Change location">✎</button><button data-action="up" aria-label="Move ${esc(s.name)} earlier" ${i === 0 ? 'disabled' : ''}>↑</button><button data-action="down" aria-label="Move ${esc(s.name)} later" ${i === state.trip.stops.length-1 ? 'disabled' : ''}>↓</button><button data-action="remove" aria-label="Remove ${esc(s.name)}">×</button></div></div><div class="stop-website">${safeUrl(s.website) ? `<a href="${esc(safeUrl(s.website))}" target="_blank" rel="noopener noreferrer">Website ↗</a>` : ''}<button class="text-button" data-action="website">${s.website ? 'Website wijzigen' : '+ Website'}</button></div><div class="stop-status"><button class="tentative-toggle" data-action="tentative" aria-pressed="${!!s.isTentative}" aria-label="${s.isTentative ? 'Include' : 'Make'} ${esc(s.name)} ${s.isTentative ? 'in route' : 'tentative'}">${s.isTentative ? '+ Include in route' : '◇ Make tentative'}</button></div><div class="stop-fields"><label class="nights-control" style="margin:0">☾ <input type="number" min="0" max="365" value="${s.nights}" data-field="nights" aria-label="Nights in ${esc(s.name)}"> nights</label><button class="camp-button" data-action="camp">♧ ${s.campsite ? 'Change campsite' : 'Find campsites'}</button></div>${s.campsite ? `<div class="selected-camp"><div><strong>♧ ${esc(s.campsite.name)}</strong><small>${s.campsite.distanceKm} km from stop · ${esc(campsiteType(s.campsite))}</small></div><button data-action="clear-camp" aria-label="Remove campsite">×</button></div>` : ''}<textarea class="stop-notes" rows="1" maxlength="5000" data-field="notes" aria-label="Notes for ${esc(s.name)}" placeholder="A little note for this stop…">${esc(s.notes)}</textarea></article>`;
   }).join('');
   if (state.trip.endLocation) {
     if (nodes.length > 1) html += legMarkup(nodes.length-2);
@@ -188,6 +189,7 @@ function stopAction(id, action) {
   const index = state.trip.stops.findIndex(s => s.id === id), stop = state.trip.stops[index];
   if (action === 'camp') { openCampsites(id); return; }
   if (action === 'edit') { openPlaceDialog(id); return; }
+  if (action === 'website') { openPlaceDialog(id); $('place-website').focus(); return; }
   if (action === 'remove') { if (!confirm(`Remove ${stop.name} from this trip?`)) return; state.trip.stops.splice(index,1); if (state.selected === id) state.selected = state.trip.stops[0]?.id; }
   if (action === 'up' && index > 0) [state.trip.stops[index-1],state.trip.stops[index]] = [stop,state.trip.stops[index-1]];
   if (action === 'down' && index < state.trip.stops.length-1) [state.trip.stops[index+1],state.trip.stops[index]] = [stop,state.trip.stops[index+1]];
@@ -203,8 +205,25 @@ function openPlaceDialog(id = '', target = null) {
   $('place-results').innerHTML = '';
   const endpoint = target?.endpoint ? state.trip[`${target.endpoint}Location`] : null;
   $('place-query').value = id ? state.trip.stops.find(s => s.id === id).name : endpoint?.name ?? '';
+  $('place-website').value=id ? state.trip.stops.find(s=>s.id===id).website ?? '' : endpoint?.website ?? '';
+  $('place-website').setCustomValidity(''); $('place-website-save').hidden=!id && !endpoint;
   $('place-dialog').showModal(); $('place-query').focus();
 }
+function readPlaceWebsite() {
+  const input=$('place-website'), value=input.value.trim();
+  input.setCustomValidity(value && (!safeUrl(value) || value.length>2000) ? 'Gebruik een geldige http(s)-website van maximaal 2.000 tekens.' : '');
+  if(!input.reportValidity()) return undefined;
+  return value || null;
+}
+$('place-website').addEventListener('input',()=> $('place-website').setCustomValidity(''));
+$('place-website-save').addEventListener('click',()=>{
+  if(state.busy)return;
+  const website=readPlaceWebsite();if(website===undefined) return;
+  const id=$('place-dialog').dataset.editStop;
+  if(id) state.trip.stops.find(s=>s.id===id).website=website;
+  else if(state.placeTarget?.endpoint) state.trip[state.placeTarget.endpoint+'Location'].website=website;
+  dirty();renderStops();renderEndpoints();$('place-dialog').close();
+});
 function removePlaceConnections(key) {
   const routeCount = state.trip.legRoutes.length;
   state.trip.legRoutes = state.trip.legRoutes.filter(c => c.fromKey !== key && c.toKey !== key);
@@ -214,19 +233,22 @@ function removePlaceConnections(key) {
 }
 function addPlace(place) {
   const editing = $('place-dialog').dataset.editStop, target = state.placeTarget;
+  const website=$('place-dialog').open ? readPlaceWebsite() : safeUrl(place.website);
+  if (website===undefined) return;
+  const placeWebsite=website || safeUrl(place.website);
   const replacedKey = editing || target?.endpoint;
   const previousPort = routeNodes(state.trip,true).find(n => n.key === replacedKey);
   const removedConnection = previousPort && (previousPort.latitude !== place.latitude || previousPort.longitude !== place.longitude) ? removePlaceConnections(replacedKey) : false;
   if (target?.endpoint) {
-    state.trip[`${target.endpoint}Location`] = {name:place.name,description:place.description ?? place.name,latitude:place.latitude,longitude:place.longitude};
+    state.trip[`${target.endpoint}Location`] = {name:place.name,description:place.description ?? place.name,latitude:place.latitude,longitude:place.longitude,website:placeWebsite};
     renderEndpoints();
   } else {
     if (!editing && state.trip.stops.length >= 100) { notify('A trip can have up to 100 stops.', true); return; }
-    const stop = {id:uid(),name:place.name,latitude:place.latitude,longitude:place.longitude,nights:target?.insertIndex != null ? 0 : 1,notes:'',campsite:null};
+    const stop = {id:uid(),name:place.name,latitude:place.latitude,longitude:place.longitude,nights:target?.insertIndex != null ? 0 : 1,notes:'',campsite:null,website:placeWebsite};
     if (editing) {
       const index = state.trip.stops.findIndex(s => s.id === editing);
       if (index < 0) return;
-      state.trip.stops[index] = {...state.trip.stops[index],name:place.name,latitude:place.latitude,longitude:place.longitude,campsite:null};
+      state.trip.stops[index] = {...state.trip.stops[index],name:place.name,latitude:place.latitude,longitude:place.longitude,campsite:null,website:placeWebsite};
       state.selected = editing;
     } else {
       state.trip.stops.splice(target?.insertIndex ?? state.trip.stops.length, 0, stop); state.selected = stop.id;
@@ -237,6 +259,83 @@ function addPlace(place) {
   notify(`${place.name} ${editing ? 'updated' : 'added'}. ${removedConnection ? 'Location changed: route and ferry choices for this place were reset.' : 'Your road distances will update.'}`,removedConnection);
   return state.selected;
 }
+// A draft is separate from the trip until the user confirms the preview.
+let conceptDraft = null, conceptController = null;
+function conceptError(message='') { $('concept-error').textContent=message; $('concept-error').hidden=!message; }
+function cancelConceptSearch() { conceptController?.abort(); conceptController=null; }
+function renderConcepts() {
+  const rows=conceptDraft?.rows ?? [], searching=!!conceptController;
+  $('concept-results').innerHTML=rows.map((row,index)=>`<article class="concept-row"><label class="concept-select"><input type="checkbox" data-concept-select="${index}" ${row.selected ? 'checked' : ''} ${!row.place || searching ? 'disabled' : ''}><strong>${esc(row.item.name)}</strong></label><p class="muted">${esc(row.place ? row.place.description ?? `${row.place.latitude}, ${row.place.longitude}` : 'Kies een locatie om dit concept op de kaart te zetten.')}</p>${row.item.website ? `<a href="${esc(safeUrl(row.item.website))}" target="_blank" rel="noopener noreferrer">Website ↗</a>` : ''}${!row.place ? `<button type="button" class="secondary" data-concept-search="${index}" ${searching ? 'disabled' : ''}>Zoek locatie</button>` : ''}${row.message ? `<p class="muted">${esc(row.message)}</p>` : ''}${row.results?.length ? `<label>Gevonden locaties<select data-concept-result="${index}" ${searching ? 'disabled' : ''}><option value="">Kies de juiste plek…</option>${row.results.map((p,i)=>`<option value="${i}">${esc(p.description ?? p.name)}</option>`).join('')}</select></label>` : ''}</article>`).join('');
+  $('concept-results').querySelectorAll('[data-concept-select]').forEach(input=>input.addEventListener('change',()=>{rows[Number(input.dataset.conceptSelect)].selected=input.checked;updateConceptAdd();}));
+  $('concept-results').querySelectorAll('[data-concept-search]').forEach(button=>button.addEventListener('click',()=>searchConcepts([Number(button.dataset.conceptSearch)])));
+  $('concept-results').querySelectorAll('[data-concept-result]').forEach(select=>select.addEventListener('change',()=>{const row=rows[Number(select.dataset.conceptResult)];if(select.value==='')return;row.place=row.results[Number(select.value)];row.selected=true;row.results=[];renderConcepts();}));
+  $('concept-search-all').hidden=!rows.some(row=>!row.place) || searching;
+  $('concept-cancel-search').hidden=!searching;
+  for(const id of ['concept-input','concept-file','concept-preview']) $(id).disabled=searching;
+  updateConceptAdd();
+}
+function updateConceptAdd() {
+  const count=conceptDraft?.rows.filter(row=>row.selected && row.place).length ?? 0;
+  $('concept-add').disabled=!count || !!conceptController;
+  $('concept-add').textContent=count ? `${count} concept${count===1 ? '' : 'en'} toevoegen en opslaan` : 'Toevoegen en opslaan';
+}
+$('import-concepts').addEventListener('click',()=>{
+  if(conceptDraft?.tripId!==state.trip.id) {conceptDraft={tripId:state.trip.id,rows:[]};$('concept-input').value='';$('concept-file').value='';}
+  $('concept-example').textContent=conceptImportExample;$('concept-prompt').value=conceptImportPrompt;
+  conceptError();$('concept-status').textContent='Maximaal 50 concepten per import; maximaal 100 plaatsen per trip.';
+  renderConcepts();$('concept-dialog').showModal();
+});
+$('concept-copy').addEventListener('click',async()=>{
+  try {await navigator.clipboard.writeText(conceptImportPrompt);$('concept-status').textContent='AI-instructie gekopieerd. Voeg je wensen of locaties toe in je AI-gesprek.';}
+  catch {$('concept-prompt').focus();$('concept-prompt').select();$('concept-status').textContent='De instructie is geselecteerd. Kopieer met Ctrl+C of Cmd+C.';}
+});
+$('concept-file').addEventListener('change',async e=>{
+  const file=e.target.files[0];if(!file)return;
+  try {if(file.size>200000)throw new Error('Gebruik een bestand van maximaal 200 kB.');$('concept-input').value=await file.text();$('concept-preview').click();}
+  catch(error){conceptError(error.message);}
+});
+$('concept-input').addEventListener('input',()=>{if(conceptDraft)conceptDraft.rows=[];conceptError();renderConcepts();});
+$('concept-preview').addEventListener('click',()=>{
+  try {
+    const items=parseConceptImport($('concept-input').value);
+    conceptDraft={tripId:state.trip.id,rows:items.map(item=>({item,place:item.latitude===null ? null : {latitude:item.latitude,longitude:item.longitude},selected:item.latitude!==null,results:[]}))};
+    conceptError();renderConcepts();$('concept-status').textContent=`${items.length} concepten gevonden. Controleer de locaties en selecteer wat je wilt toevoegen.`;
+  } catch(error){conceptDraft.rows=[];renderConcepts();conceptError(error.message);}
+});
+async function searchConcepts(indices) {
+  if(conceptController)return;
+  const controller=new AbortController(), draft=conceptDraft;conceptController=controller;conceptError();renderConcepts();
+  try {
+    for(let n=0;n<indices.length;n++) {
+      if(n) await new Promise((resolve,reject)=>{
+        const stop=()=>{clearTimeout(timer);reject(new DOMException('Aborted','AbortError'));};
+        const timer=setTimeout(()=>{controller.signal.removeEventListener('abort',stop);resolve();},3200);
+        controller.signal.addEventListener('abort',stop,{once:true});
+      });
+      if(controller.signal.aborted || conceptDraft!==draft || state.trip?.id!==draft.tripId)break;
+      const row=draft.rows[indices[n]];if(row.place)continue;
+      $('concept-status').textContent=`Zoeken ${n+1}/${indices.length}: ${row.item.name}. Kies daarna zelf de juiste plek.`;
+      const results=await api(`/api/places?q=${encodeURIComponent(row.item.name)}`,{signal:controller.signal});
+      if(controller.signal.aborted || conceptDraft!==draft || state.trip?.id!==draft.tripId)break;
+      row.results=results;row.message=results.length ? '' : 'Niets gevonden. Probeer een specifiekere naam met plaats en land, of voeg coördinaten toe aan de import.';renderConcepts();
+    }
+  }catch(error){if(error.name!=='AbortError')conceptError(error.message);}
+  finally {if(conceptController===controller){conceptController=null;renderConcepts();$('concept-status').textContent='Kies bij de resultaten de juiste locatie. Alleen aangevinkte concepten worden toegevoegd.';}}
+}
+$('concept-search-all').addEventListener('click',()=>searchConcepts(conceptDraft.rows.flatMap((row,i)=>row.place ? [] : [i])));
+$('concept-cancel-search').addEventListener('click',()=>{cancelConceptSearch();renderConcepts();$('concept-status').textContent='Zoeken gestopt. Gevonden resultaten blijven beschikbaar.';});
+$('concept-dialog').addEventListener('close',cancelConceptSearch);
+$('concept-add').addEventListener('click',async()=>{
+  if(state.busy || conceptController || conceptDraft?.tripId!==state.trip?.id)return;
+  try {
+    const selected=conceptDraft.rows.filter(row=>row.selected && row.place).map(row=>({...row.item,latitude:row.place.latitude,longitude:row.place.longitude,website:row.item.website || safeUrl(row.place.website)}));
+    const {stops,duplicates}=prepareConceptStops(selected,state.trip.stops,uid);
+    if(!stops.length){conceptError('Deze concepten staan al in de trip. Er is niets toegevoegd.');return;}
+    state.trip.stops.push(...stops);state.selected=stops[0].id;dirty();renderStops();renderSidebar();renderMap(true);
+    conceptDraft=null;$('concept-dialog').close();await saveTrip();
+    if(!state.dirty)notify(`${stops.length} voorlopige plaatsen opgeslagen.${duplicates ? ` ${duplicates} dubbele overgeslagen.` : ''}`);
+  }catch(error){conceptError(error.message);}
+});
 const localInputTime = value => {
   if (!value) return '';
   const d = new Date(value), pad = n => String(n).padStart(2,'0');

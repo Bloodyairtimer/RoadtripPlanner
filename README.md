@@ -55,6 +55,28 @@ Name searches use the shared, cached/rate-limited OpenStreetMap geocoder plus ma
 
 The `CampsiteNames` configuration contains verified name corrections keyed by an existing OSM ID; it does not invent POIs or coordinates. The initial entry links **Falkensteiner Camping Wörthersee** to OSM `way/43578192`, still returned as **Campingplatz Klagenfurt am Wörthersee**. Its old-name lookup and current website were checked on 23 December 2026 against the [operator](https://www.falkensteinercamping.com/woerthersee) and [Stadtwerke Klagenfurt's announcement](https://www.stw.at/news-presse/falkensteiner-camping-woerthersee-startet-am-1-juni-2026-in-die-erste-saison/). Current/former names stay visible and persist with a saved campsite; coordinates and source links remain provider data. Other rebrands need verified alias data or an upstream listing update.
 
+## Import concepts into the current trip
+
+Choose **Concepten importeren** in the itinerary to paste JSON or open a `.json` / `.txt` file. **Formaat voor AI** contains a copyable prompt. Preferred format:
+
+```json
+{
+  "concepts": [
+    {
+      "name": "Camping name, town, country",
+      "website": "https://example.com",
+      "notes": "Why we want to visit"
+    }
+  ]
+}
+```
+
+Only `name` is required. Optional `latitude` and `longitude` must be supplied together as decimal numbers. Ask AI to omit unknown coordinates and websites instead of inventing them. A JSON array, fenced JSON, or one place name per line is also accepted. Maximum 50 concepts per batch, 100 places per trip, and 200 kB per file.
+
+Review before adding: coordinates are ready immediately; otherwise use **Zoek locatie** and choose a search result. **Zoek ontbrekende locaties** searches sequentially with spacing to respect the discovery rate limit; **Stop zoeken** retains completed results. Unresolved concepts cannot be selected. **Toevoegen en opslaan** appends selected places to the current trip as tentative, with zero nights and fresh IDs. Matching names and coordinates already in the trip or batch are skipped. Existing stops, notes and route stay in place. If saving fails, additions remain in the tab as unsaved changes for retry. The sidebar's **Import a trip** remains the separate whole-trip importer.
+
+Every stop and start/finish location can have an optional HTTP(S) website. Use **+ Website** / **Website wijzigen** on a stop, or open the endpoint editor. **Website opslaan** changes just the link, retaining the location and selected campsite. Links survive save, duplicate and JSON import/export. Older trips need no migration. Geocoding can suggest a listed website; an explicitly imported website takes precedence.
+
 ## Tentative places and expanded map
 
 Use **Make tentative** on a stop to keep it as an idea without including it in the route. The card stays in place and the map shows a distinct dashed amber **?** marker with a permanent **Voorlopig · place name** label. Click a stop marker to see its route status and choose **Opnemen in route** or **Voorlopig maken** directly on the map, including in fullscreen. Tentative stops are excluded from route requests, kilometres, driving time, planned nights and arrival-date planning. Your notes, stored nights and selected campsite remain available; **Include in route** restores the stop at its original position. Save changes to persist the status. Duplicate and JSON import/export retain it; older trips include all stops by default. Start and finish remain active.
