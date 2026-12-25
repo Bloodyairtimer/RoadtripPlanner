@@ -709,3 +709,63 @@ test('import file needs one click and stopping lookup still adds every idea',asy
   await expect(page.locator('#concept-dialog')).not.toBeVisible();await expect(page.locator('#save-state')).toHaveText('All changes saved');await expect(page.locator('.tentative-stop')).toHaveCount(2);
   await expect(page.locator('.map-stop')).toHaveCount(0);
 });
+
+// Keep deletion flows isolated while exercising the real authenticated persistence API.
+async function isolatedTripList(page) {
+  const ids=new Set();
+  await page.route('**/api/trips',async r=>{
+    if(r.request().method()!=='GET')return r.continue();
+    const response=await r.fetch();
+    await r.fulfill({response,json:(await response.json()).filter(t=>ids.has(t.id))});
+  });
+  return ids;
+}
+async function rememberTrip(page,ids) {
+  await expect(page.locator('#trip-dialog')).not.toBeVisible();
+  await expect(page.locator('#save-state')).toHaveText('All changes saved');
+  const id=await page.evaluate(()=>localStorage.getItem('roam-trip'));ids.add(id);return id;
+}
+test('trip deletion from the list can be cancelled and preserves unsaved edits on another trip',async ({page})=>{
+  await fixtures(page);const ids=await isolatedTripList(page);
+  await newTrip(page);const firstId=await rememberTrip(page,ids), firstName=await page.locator('#trip-title').textContent();
+  await newTrip(page);const secondId=await rememberTrip(page,ids), secondName=await page.locator('#trip-title').textContent();
+  await page.locator('#trip-notes').fill('Keep these unsaved ideas');
+  let message='';page.once('dialog',d=>{message=d.message();return d.dismiss();});
+  await page.locator(`[data-delete-trip="${firstId}"]`).click();
+  expect(message).toContain(firstName);await expect(page.locator('.trip-link')).toHaveCount(2);
+  await expect(page.locator('#trip-title')).toHaveText(secondName);await expect(page.locator('#trip-notes')).toHaveValue('Keep these unsaved ideas');
+  page.once('dialog',d=>d.accept());await page.locator(`[data-delete-trip="${firstId}"]`).click();
+  await expect(page.locator(`[data-trip="${firstId}"]`)).toHaveCount(0);await expect(page.locator('#trip-title')).toHaveText(secondName);
+  await expect(page.locator('#trip-notes')).toHaveValue('Keep these unsaved ideas');await expect(page.locator('#save-state')).toHaveText('Unsaved changes');
+  await page.locator('#save-trip').click();await expect(page.locator('#save-state')).toHaveText('All changes saved');await page.reload();
+  await expect(page.locator('.trip-link')).toHaveCount(1);await expect(page.locator('#trip-notes')).toHaveValue('Keep these unsaved ideas');
+  await page.setViewportSize({width:390,height:844});
+  const trash=page.locator(`[data-delete-trip="${secondId}"]`);await expect(trash).toBeVisible();
+  await page.screenshot({path:'../../TestResults/delete-trip-mobile.png',fullPage:false});
+  page.once('dialog',d=>d.accept());await trash.click();
+  await expect(page.locator('#welcome')).toBeVisible();await expect(page.locator('#workspace')).not.toBeVisible();await expect(page.locator('#trip-count')).toHaveText('0');
+  expect(await page.evaluate(()=>localStorage.getItem('roam-trip'))).toBeNull();
+  await page.reload();await expect(page.locator('#welcome')).toBeVisible();await expect(page.locator('.trip-link')).toHaveCount(0);
+});
+test('trip deletion from settings opens a remaining saved trip',async ({page})=>{
+  await fixtures(page);const ids=await isolatedTripList(page);
+  await newTrip(page);const firstId=await rememberTrip(page,ids), firstName=await page.locator('#trip-title').textContent();
+  await newTrip(page);const secondId=await rememberTrip(page,ids);
+  await page.locator('#trip-notes').fill('Discard with this trip');await page.locator('#trip-settings').click();
+  let message='';page.once('dialog',d=>{message=d.message();return d.accept();});await page.locator('#delete-trip').click();
+  expect(message).toContain('onopgeslagen');await expect(page.locator('#trip-dialog')).not.toBeVisible();
+  await expect(page.locator('#trip-title')).toHaveText(firstName);await expect(page.locator(`[data-trip="${secondId}"]`)).toHaveCount(0);
+  await expect(page.locator('#trip-notes')).toHaveValue('');await expect(page.locator('#save-state')).toHaveText('All changes saved');
+  expect(await page.evaluate(()=>localStorage.getItem('roam-trip'))).toBe(firstId);
+  await page.reload();await expect(page.locator('#trip-title')).toHaveText(firstName);await expect(page.locator('.trip-link')).toHaveCount(1);
+});
+test('trip deletion failure keeps the trip and its unsaved changes for retry',async ({page})=>{
+  await fixtures(page);const ids=await isolatedTripList(page);await newTrip(page);const id=await rememberTrip(page,ids);
+  await page.locator('#trip-notes').fill('Do not lose this');
+  await page.route(`**/api/trips/${id}?*`,r=>r.request().method()==='DELETE' ? r.fulfill({status:409,json:{detail:'Trip changed in another tab'}}) : r.continue());
+  page.once('dialog',d=>d.accept());await page.locator(`[data-delete-trip="${id}"]`).click();
+  await expect(page.locator('#toast')).toContainText('Trip changed in another tab');await expect(page.locator('.trip-link')).toHaveCount(1);
+  await expect(page.locator('#trip-notes')).toHaveValue('Do not lose this');await expect(page.locator('#save-state')).toHaveText('Unsaved changes');
+  await page.unroute(`**/api/trips/${id}?*`);page.once('dialog',d=>d.accept());await page.locator(`[data-delete-trip="${id}"]`).click();
+  await expect(page.locator('#welcome')).toBeVisible();await expect(page.locator('.trip-link')).toHaveCount(0);
+});

@@ -47,6 +47,10 @@ The runtime uses the non-root `app` user. For bind mounts instead of named volum
 - Use **Save changes** (or Ctrl/Cmd+S). The app warns before leaving unsaved work; a version check prevents silently overwriting another tab's edits. On a conflict, export your edits if needed, then reload to get the latest version.
 - Trip settings let you rename, change start/end dates, duplicate, export or delete a trip. Importing an export creates a separate trip.
 
+## Deleting a trip
+
+Use the trash icon next to a trip in the sidebar, on desktop or mobile. The confirmation names the trip and explains that its places will also be removed. Cancelling leaves it intact. Deleting a different trip keeps your open trip and unsaved edits; deleting the active trip opens another saved trip, or the welcome screen if none remain. Deletion also remains available through **Trip settings → Delete trip**. The existing authenticated, CSRF-protected, version-checked endpoint prevents deleting a newer version from a stale tab. A failed deletion leaves the trip and unsaved edits available.
+
 ## Finding a camping by name
 
 In **Find campsites**, typing in **Camping name** filters the current results. Press **Search by name** to run a provider lookup within the selected radius, independently of the initial nearby list. **Show nearby** clears the name and restores the area search. Name matching ignores accents (`Wörthersee` / `Worthersee`) and includes known alternative/former names. Parking and nature spots keep their separate filters; hotels and out-of-radius results are not promoted to campings.

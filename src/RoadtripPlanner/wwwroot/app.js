@@ -49,6 +49,7 @@ function renderSave() {
   $('save-state').classList.toggle('dirty', state.dirty);
   $('save-trip').disabled = !state.dirty || state.busy;
   for (const id of ['trip-settings','new-trip','first-trip','sign-out']) $(id).disabled = state.busy;
+  $('trip-list').querySelectorAll('[data-delete-trip]').forEach(button => button.disabled = state.busy);
 }
 function canLeave() { return !state.dirty || confirm('You have unsaved changes. Discard them?'); }
 async function busy(action) {
@@ -61,8 +62,9 @@ async function busy(action) {
 }
 function renderSidebar() {
   $('trip-count').textContent = state.trips.length;
-  $('trip-list').innerHTML = state.trips.map(t => `<button class="trip-link ${t.id === state.trip?.id ? 'active' : ''}" data-trip="${t.id}" ${t.id === state.trip?.id ? 'aria-current="page"' : ''}><span class="trip-icon">⌁</span><span class="trip-copy"><strong>${esc(t.name)}</strong><small>${plannedStops(t).length} stops${t.stops.some(s=>s.isTentative) ? ` · ${t.stops.filter(s=>s.isTentative).length} tentative` : ''} · ${plannedStops(t).reduce((n,s) => n + s.nights, 0) + itineraryPlan(t).overnight} nights</small></span></button>`).join('');
+  $('trip-list').innerHTML = state.trips.map(t => `<div class="trip-row"><button class="trip-link ${t.id === state.trip?.id ? 'active' : ''}" data-trip="${t.id}" ${t.id === state.trip?.id ? 'aria-current="page"' : ''}><span class="trip-icon">⌁</span><span class="trip-copy"><strong>${esc(t.name)}</strong><small>${plannedStops(t).length} stops${t.stops.some(s=>s.isTentative) ? ` · ${t.stops.filter(s=>s.isTentative).length} tentative` : ''} · ${plannedStops(t).reduce((n,s) => n + s.nights, 0) + itineraryPlan(t).overnight} nights</small></span></button><button class="trip-delete" data-delete-trip="${t.id}" aria-label="Verwijder trip ${esc(t.name)}" title="Trip verwijderen" ${state.busy ? 'disabled' : ''}><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/></svg></button></div>`).join('');
   $('trip-list').querySelectorAll('[data-trip]').forEach(button => button.addEventListener('click', () => selectTrip(button.dataset.trip)));
+  $('trip-list').querySelectorAll('[data-delete-trip]').forEach(button => button.addEventListener('click', () => deleteTrip(button.dataset.deleteTrip)));
 }
 function setTrip(trip) {
   clearTimeout(routeTimer); routeController?.abort(); queuedRouteKey = null; state.routing = false; state.routeError = null; state.mapInsert = null; state.selectedLeg = null;
@@ -742,13 +744,24 @@ $('trip-form').addEventListener('submit', async e => {
     });
   }
 });
-$('delete-trip').addEventListener('click', async () => {
-  if (!confirm(`Delete “${state.trip.name}” and all its stops? This cannot be undone.`)) return;
+async function deleteTrip(id) {
+  if (state.busy) return;
+  const active = state.trip?.id === id;
+  const trip = active ? state.trip : state.trips.find(t => t.id === id);
+  if (!trip) return;
+  const unsaved = active && state.dirty ? ' Ook je onopgeslagen wijzigingen gaan verloren.' : '';
+  if (!confirm(`Trip “${trip.name}” definitief verwijderen? Alle plaatsen worden verwijderd.${unsaved}`)) return;
   await busy(async () => {
-    await api(`/api/trips/${state.trip.id}?version=${state.trip.version}`,{method:'DELETE'});
-    state.trips = state.trips.filter(t => t.id !== state.trip.id); setTrip(state.trips[0] ?? null); $('trip-dialog').close(); notify('Trip deleted.');
+    await api(`/api/trips/${trip.id}?version=${trip.version}`,{method:'DELETE'});
+    state.trips = state.trips.filter(t => t.id !== trip.id);
+    if (active) {
+      setTrip(state.trips[0] ?? null);
+      if ($('trip-dialog').open) $('trip-dialog').close();
+    } else renderSidebar();
+    notify('Trip verwijderd.');
   });
-});
+}
+$('delete-trip').addEventListener('click', () => { if (state.trip) deleteTrip(state.trip.id); });
 $('duplicate-trip').addEventListener('click', async () => {
   await busy(async () => {
     const trip = await api('/api/trips',{method:'POST',body:JSON.stringify({...state.trip,name:`${state.trip.name.slice(0,113)} (copy)`})});
