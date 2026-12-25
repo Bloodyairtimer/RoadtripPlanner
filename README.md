@@ -47,6 +47,62 @@ The runtime uses the non-root `app` user. For bind mounts instead of named volum
 - Use **Save changes** (or Ctrl/Cmd+S). The app warns before leaving unsaved work; a version check prevents silently overwriting another tab's edits. On a conflict, export your edits if needed, then reload to get the latest version.
 - Trip settings let you rename, change start/end dates, duplicate, export or delete a trip. Importing an export creates a separate trip.
 
+## Deleting a trip
+
+Use the trash icon next to a trip in the sidebar, on desktop or mobile. The confirmation names the trip and explains that its places will also be removed. Cancelling leaves it intact. Deleting a different trip keeps your open trip and unsaved edits; deleting the active trip opens another saved trip, or the welcome screen if none remain. Deletion also remains available through **Trip settings → Delete trip**. The existing authenticated, CSRF-protected, version-checked endpoint prevents deleting a newer version from a stale tab. A failed deletion leaves the trip and unsaved edits available.
+
+## Finding a camping by name
+
+In **Find campsites**, typing in **Camping name** filters the current results. Press **Search by name** to run a provider lookup within the selected radius, independently of the initial nearby list. **Show nearby** clears the name and restores the area search. Name matching ignores accents (`Wörthersee` / `Worthersee`) and includes known alternative/former names. Parking and nature spots keep their separate filters; hotels and out-of-radius results are not promoted to campings.
+
+Name searches use the shared, cached/rate-limited OpenStreetMap geocoder plus matching results from Park4Night's nearby guest response. There is no global Park4Night name-search API or guarantee of complete coverage. If a listing is missing, try its town or former name. The general **Add highlight** place search also recognises configured known rebrands.
+
+The `CampsiteNames` configuration contains verified name corrections keyed by an existing OSM ID; it does not invent POIs or coordinates. The initial entry links **Falkensteiner Camping Wörthersee** to OSM `way/43578192`, still returned as **Campingplatz Klagenfurt am Wörthersee**. Its old-name lookup and current website were checked on 23 December 2026 against the [operator](https://www.falkensteinercamping.com/woerthersee) and [Stadtwerke Klagenfurt's announcement](https://www.stw.at/news-presse/falkensteiner-camping-woerthersee-startet-am-1-juni-2026-in-die-erste-saison/). Current/former names stay visible and persist with a saved campsite; coordinates and source links remain provider data. Other rebrands need verified alias data or an upstream listing update.
+
+## Import concepts into the current trip
+
+Choose **Concepten importeren** in the itinerary to paste JSON or open a `.json` / `.txt` file. **Formaat voor AI** contains a copyable prompt. Preferred format:
+
+```json
+{
+  "concepts": [
+    {
+      "name": "Camping name, town, country",
+      "website": "https://example.com",
+      "notes": "Why we want to visit"
+    }
+  ]
+}
+```
+
+Only `name` is required. Optional `latitude` and `longitude` must be supplied together as decimal numbers. Ask AI to omit unknown coordinates and websites instead of inventing them. A JSON array, fenced JSON, or one place name per line is also accepted. Maximum 50 concepts per batch, 100 places per trip, and 200 kB per file.
+
+Click **Importeer als voorlopig** to add the entire list to the current trip, with zero nights and fresh IDs. There is no preview or checkbox selection. Coordinates are used immediately; missing locations are looked up automatically, sequentially with spacing for the discovery rate limit. A single result is used; ambiguous names, empty results and unavailable searches remain tentative ideas with **Locatie nog bepalen**, stored without coordinates. **Toevoegen zonder verder zoeken** stops lookup and adds every idea, including the remaining unresolved ones. Closing the dialog while searching cancels the import. Resolve an idea later through **Locatie bepalen** or the location editor; it stays tentative until explicitly included in the route. Unlocated ideas do not produce map markers or route points. Matching names and coordinates already in the trip or batch are skipped; repeated unlocated names are also skipped. Existing stops, notes and route stay in place. If saving fails, additions remain in the tab as unsaved changes for retry. The sidebar's **Import a trip** remains the separate whole-trip importer.
+
+Every stop and start/finish location can have an optional HTTP(S) website. Use **+ Website** / **Website wijzigen** on a stop, or open the endpoint editor. **Website opslaan** changes just the link, retaining the location and selected campsite. Links survive save, duplicate and JSON import/export. Older trips need no migration. Geocoding can suggest a listed website; an explicitly imported website takes precedence.
+
+## Tentative places and expanded map
+
+Use **Make tentative** on a stop to keep it as an idea without including it in the route. The card stays in place and the map shows a distinct dashed amber **?** marker without a persistent name label. Tentative names and status appear in a popup only when you click a marker, keeping larger idea lists readable. Click a stop marker to see its route status and choose **Opnemen in route** or **Voorlopig maken** directly on the map, including in fullscreen. Tentative stops are excluded from route requests, kilometres, driving time, planned nights and arrival-date planning. Your notes, stored nights and selected campsite remain available; **Include in route** restores the stop at its original position. Save changes to persist the status. Duplicate and JSON import/export retain it; older trips include all stops by default. Start and finish remain active.
+
+Ferry bookings and route choices between original neighbours are retained as dormant details while an endpoint is tentative. They are not sent to the route provider or counted in the itinerary until active again. Active connections may span tentative suggestions. Activating a suggestion that splits such a connection resets the affected crossing/route choice with the usual notification.
+
+**Expand map** opens a full-viewport map, using native browser fullscreen where available and a viewport overlay otherwise. Close with **Close map** or Escape. Stop/campsite dialogs and route highlighting remain usable, tentative markers stay visible, and **Fit all stops** includes tentative suggestions. The view resizes correctly on mobile and returns focus to the expand button when closed.
+
+## Route choices and travel requirements
+
+Click **Routes ▾** between two driving stops, or select a map leg and choose **Route options**. Compare up to three provider-returned alternatives by distance, driving time and available country/charge evidence, then choose **Use this route**. Only this driving leg changes; stop order, the return leg and booked ferry crossings remain intact. Use **Reset this leg** to return to the default route, and **Save changes** to retain your choice.
+
+TomTom camper routing additionally supports fastest/shortest preference and avoiding toll roads, motorways or unplanned ferries. Your camper dimensions and speed ceiling are retained. Avoidance is a provider preference, not an exemption from charges or a guarantee; check the resulting road flags. Shortest routing can time out on long routes. Standard OSRM car routing supports its available alternatives but does not support these filters; Roam rejects unsupported filters rather than ignoring them. Providers can return fewer than three routes, including only one.
+
+Choices are stored against the two consecutive place IDs and direction, alongside preferences and provider alternative index. Inserting a place, reversing the connection, changing a place's coordinates or converting it to a ferry resets affected driving choices. Switching between camper and standard routing resets saved driving choices. Copy/import/export retain choices. Alternatives can change after provider recalculation/cache expiry; an unavailable chosen index returns an explicit error and requires another choice. This does not pin an immutable road geometry.
+
+**Tolls, vignettes & access rules** below the map shows country, toll, vignette and low-emission-zone evidence from TomTom's chosen-route sections. Missing evidence is explicitly unknown and is never a claim that no vignette or charge applies. OSRM does not supply this metadata; you can open a country guide manually, clearly labelled as a manual check. The current guide covers Austria, Switzerland, Italy, Germany, France and Slovenia, with official sources and a **12 December 2026** review date. Countries without a guide are flagged rather than omitted. Ferry-only itineraries do not establish which countries' chargeable roads you drive on.
+
+The guide distinguishes motorway vignettes from special section tolls (including the Brenner A13), reminds you about applicable purchase/validity conditions and return travel, and links to official rules/shops. It targets private motorhomes up to 3,500 kg; actual permitted/technical mass and registration category must be checked on the vehicle papers. It does not calculate toll costs, determine an Italian class from overall camper height, check purchased vignettes, establish emissions eligibility or guarantee city access. Country and zone data is not a comprehensive or live legal determination; verify the official information for the roads, vehicle and travel dates.
+
+Comparison is on demand, with up to two alternatives in one TomTom request. Existing six-hour cache, concurrency deduplication and persistent monthly request guard apply. A selected leg splits a driving section where necessary, which can require additional uncached requests. No live TomTom request was tested without a user key; documented-response fixtures cover the parameters, alternatives, metadata and persistence.
+
 ## Ferry crossings
 
 Add the departure and arrival ports as consecutive places (use zero nights if you do not stay on land). Click **Driving ▾** between them, choose **Ferry with camper**, then **Apply**. The app keeps the normal driving routes before and after the crossing, including your return journey.
@@ -83,6 +139,10 @@ Identical routes/profiles are cached in memory for six hours; concurrent identic
 
 TomTom tests use documented-response fixtures: parameters, return geometry, profile changes, concurrent caching, quota persistence/month rollover, sanitised failures, cancellation, missing configuration and backward compatibility. No live TomTom request was verified without a user-supplied key.
 
+## Updating the web interface
+
+After rebuilding/updating the container, reload the page. Roam serves its HTML, application scripts, imported planner module and styles with a shared content version. Changed files get new asset URLs and first-party assets must revalidate, preventing a new map button from being paired with old cached JavaScript. Login pages use the same mechanism. An already-open tab still needs a reload after an update.
+
 ## Local development
 
 Install the .NET 10 SDK. No Node build step or database is needed.
@@ -100,7 +160,7 @@ dotnet build RoadtripPlanner.slnx -c Release
 dotnet test RoadtripPlanner.slnx -c Release
 ```
 
-The 77 backend tests cover authentication/authorization, CSRF, invalid credentials, login throttling, server-side logout revocation, absolute session expiry, secure cookies, configuration validation, trip CRUD, multiple trips, endpoint persistence, persisted stop order/nights/campsites across application restarts, concurrent edit conflicts, optional date persistence and date range validation, cross-origin writes, geocoding, campsite provider failover/cache, Park4Night parsing/category filtering/radius handling, conservative duplicate merging, metadata persistence, per-leg routing, road midpoints, ferry validation, split driving sections, and ferry persistence. Twenty-four Node tests cover endpoint order, intermediate stop insertion, route invalidation, duration formatting and road positions by kilometres/percentage (including bends, invalid ranges and date-line crossing), ferry date planning and check-in warnings. Thirteen Playwright browser flows cover login/logout, anonymous access, expired-session edits, planning, campsite selection, persistence, responsive layout, search errors, source filters, saved Park4Night selections, custom-distance stop insertion and campsite searches around the chosen route point, and scheduled/unscheduled ferries with mobile editing. Provider tests use fixtures; they do not depend on live public services. GitHub Actions builds and tests every push/PR, runs the browser flows, builds the Docker image, and smoke-tests HTTP access and persistence through a container restart.
+The 99 backend tests cover authentication/authorization, CSRF, invalid credentials, login throttling, server-side logout revocation, absolute session expiry, secure cookies, configuration validation, trip CRUD, multiple trips, endpoint persistence, persisted stop order/nights/campsites across application restarts, concurrent edit conflicts, optional date persistence and date range validation, cross-origin writes, geocoding, campsite provider failover/cache, Park4Night parsing/category filtering/radius handling, conservative duplicate merging, metadata persistence, per-leg routing, road midpoints, ferry validation, split driving sections, and ferry persistence. Thirty-two Node tests cover endpoint order, intermediate stop insertion, route invalidation, duration formatting and road positions by kilometres/percentage (including bends, invalid ranges and date-line crossing), ferry date planning and check-in warnings. Twenty Playwright browser flows cover login/logout, anonymous access, expired-session edits, planning, campsite selection, persistence, responsive layout, search errors, source filters, saved Park4Night selections, custom-distance stop insertion and campsite searches around the chosen route point, and scheduled/unscheduled ferries with mobile editing. Provider tests use fixtures; they do not depend on live public services. GitHub Actions builds and tests every push/PR, runs the browser flows, builds the Docker image, and smoke-tests HTTP access and persistence through a container restart.
 
 ```bash
 node --test tests/frontend/*.test.mjs
