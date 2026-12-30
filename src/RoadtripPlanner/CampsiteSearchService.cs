@@ -6,13 +6,13 @@ namespace RoadtripPlanner;
 
 public sealed class CampsiteSearchService(MapService maps, Park4NightService park4Night)
 {
-    public async Task<CampsiteSearchResult> Search(double latitude,double longitude,int radiusKm,CancellationToken ct)
+    public async Task<CampsiteSearchResult> Search(double latitude,double longitude,int radiusKm,CancellationToken ct,string? query=null)
     {
-        var osm = Query("OpenStreetMap",() => maps.Campsites(latitude,longitude,radiusKm,ct),ct);
+        var osm = Query("OpenStreetMap",() => string.IsNullOrWhiteSpace(query) ? maps.Campsites(latitude,longitude,radiusKm,ct) : maps.NamedCampsites(query,latitude,longitude,radiusKm,ct),ct);
         var park = park4Night.Enabled ? Query("Park4Night",() => park4Night.Search(latitude,longitude,radiusKm,ct),ct) : null;
         var providers = park is null ? new[] { await osm } : await Task.WhenAll(osm,park);
         if (providers.All(p => !p.Available)) throw new CampsiteSearchException(new HttpRequestException("All enabled campsite providers failed."));
-        return new CampsiteSearchResult(Merge(providers.SelectMany(p => p.Campsites)),
+        return new CampsiteSearchResult(Merge(providers.SelectMany(p => p.Campsites)).Where(c=>string.IsNullOrWhiteSpace(query) || CampsiteNames.Matches(c,query)).ToArray(),
             providers.Where(p => !p.Available).Select(p => $"{p.Source} is unavailable. Showing results from the other source; try again to refresh.").ToArray());
     }
 
@@ -37,6 +37,7 @@ public sealed class CampsiteSearchService(MapService maps, Park4NightService par
                 Website = current.Website ?? candidate.Website, Phone = current.Phone ?? candidate.Phone,
                 Rating = current.Rating ?? candidate.Rating, ReviewCount = current.ReviewCount ?? candidate.ReviewCount,
                 Category = current.Category ?? candidate.Category,
+                Aliases = (current.Aliases ?? []).Concat(candidate.Aliases ?? []).Distinct(StringComparer.OrdinalIgnoreCase).Take(8).ToArray(),
                 OtherSources = links.Where(l => l.Url != SourceUrl(current)).Take(4).ToArray()
             };
         }
@@ -47,7 +48,8 @@ public sealed class CampsiteSearchService(MapService maps, Park4NightService par
     // and no more than 300 m between the OSM centre and Park4Night entrance.
     private static bool SamePlace(Campsite a,Campsite b) => a.Source != b.Source && a.Type == b.Type
         && MapService.Distance(a.Latitude,a.Longitude,b.Latitude,b.Longitude) <= .3
-        && NameKey(a.Name).Length >= 4 && NameKey(a.Name) == NameKey(b.Name);
+        && new[] {a.Name}.Concat(a.Aliases ?? []).Select(NameKey).Where(k=>k.Length>=4)
+            .Intersect(new[] {b.Name}.Concat(b.Aliases ?? []).Select(NameKey)).Any();
     private static string NameKey(string value)
     {
         var result = new StringBuilder();

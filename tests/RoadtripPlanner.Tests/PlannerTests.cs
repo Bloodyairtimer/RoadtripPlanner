@@ -14,6 +14,92 @@ namespace RoadtripPlanner.Tests;
 public sealed class PlannerTests
 {
     [Fact]
+    public async Task UnlocatedTentativeConceptsPersistAndCanBeRefinedLater()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
+        Guid id;
+        try
+        {
+            using (var factory = new PlannerFactory(directory))
+            using (var client = factory.CreateClient())
+            {
+                var existing = new Stop { Name = "Port", IsTentative = true };
+                var trip = new Trip { Name = "Ideas", EndLocation = new Place("End", "End", 48, 4),
+                    Stops = [existing, new Stop { Name = "Unknown", Latitude = null, Longitude = null, IsTentative = true, Website = "https://example.com" }],
+                    Ferries = [new FerryCrossing(existing.Id.ToString(), "end")] };
+                var response = await client.PostAsJsonAsync("/api/trips", trip);
+                Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+                id = (await response.Content.ReadFromJsonAsync<Trip>())!.Id;
+            }
+            using (var factory = new PlannerFactory(directory))
+            using (var client = factory.CreateClient())
+            {
+                var trip = (await client.GetFromJsonAsync<Trip>($"/api/trips/{id}"))!;
+                Assert.Null(trip.Stops[1].Latitude); Assert.Null(trip.Stops[1].Longitude);
+                Assert.True(trip.Stops[1].IsTentative); Assert.Equal("https://example.com", trip.Stops[1].Website);
+                var copy = await client.PostAsJsonAsync("/api/trips", trip);
+                Assert.Equal(HttpStatusCode.Created, copy.StatusCode);
+                foreach (var invalid in new[] { trip.Stops[1] with { IsTentative = false }, trip.Stops[1] with { Latitude = 52 } })
+                    Assert.Equal(HttpStatusCode.BadRequest, (await client.PutAsJsonAsync($"/api/trips/{id}", trip with { Stops = [invalid], Ferries = [] })).StatusCode);
+                var refined = trip with { Stops = [trip.Stops[1] with { Latitude = 52, Longitude = 5, IsTentative = false }], Ferries = [] };
+                Assert.Equal(HttpStatusCode.OK, (await client.PutAsJsonAsync($"/api/trips/{id}", refined)).StatusCode);
+            }
+        }
+        finally { if (Directory.Exists(directory)) Directory.Delete(directory, true); }
+    }
+
+    [Fact]
+    public async Task OptionalWebsitesPersistAcrossSaveCopyAndRestart()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
+        Guid id;
+        try
+        {
+            using (var factory = new PlannerFactory(directory))
+            using (var client = factory.CreateClient())
+            {
+                var input = new Trip { Name = "Websites", StartLocation = new Place("Home", "Home", 52, 5, "https://example.com/start"),
+                    EndLocation = new Place("Finish", "Finish", 48, 4), Stops = [new Stop { Name = "Idea", Website = "https://example.com/camping", IsTentative = true }] };
+                var created = (await (await client.PostAsJsonAsync("/api/trips", input)).Content.ReadFromJsonAsync<Trip>())!;
+                id = created.Id;
+                var changed = created with { Stops = [created.Stops[0] with { Website = "https://example.com/updated" }] };
+                Assert.Equal(HttpStatusCode.OK, (await client.PutAsJsonAsync($"/api/trips/{id}", changed)).StatusCode);
+            }
+            using (var factory = new PlannerFactory(directory))
+            using (var client = factory.CreateClient())
+            {
+                var trip = (await client.GetFromJsonAsync<Trip>($"/api/trips/{id}"))!;
+                Assert.Equal("https://example.com/updated", trip.Stops[0].Website);
+                Assert.Equal("https://example.com/start", trip.StartLocation!.Website);
+                Assert.Null(trip.EndLocation!.Website);
+                var copy = (await (await client.PostAsJsonAsync("/api/trips", trip)).Content.ReadFromJsonAsync<Trip>())!;
+                Assert.NotEqual(id, copy.Id);
+                Assert.Equal(trip.Stops[0].Website, copy.Stops[0].Website);
+                Assert.Equal(trip.StartLocation.Website, copy.StartLocation!.Website);
+                var cleared = trip with { Stops = [trip.Stops[0] with { Website = null }] };
+                Assert.Equal(HttpStatusCode.OK, (await client.PutAsJsonAsync($"/api/trips/{id}", cleared)).StatusCode);
+            }
+        }
+        finally { if (Directory.Exists(directory)) Directory.Delete(directory, true); }
+    }
+
+    [Theory]
+    [InlineData("javascript:alert(1)")]
+    [InlineData("ftp://example.com")]
+    [InlineData("not a url")]
+    public async Task InvalidLocationWebsitesCannotBeSaved(string website)
+    {
+        using var factory = new PlannerFactory(); using var client = factory.CreateClient();
+        foreach (var url in new[] { website, "https://example.com/" + new string('x', 2000) })
+        {
+            var trip = new Trip { Name = "Invalid", Stops = [new Stop { Name = "Stop", Website = url }] };
+            Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync("/api/trips", trip)).StatusCode);
+            trip = trip with { Stops = [], StartLocation = new Place("Start", "Start", 52, 5, url) };
+            Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync("/api/trips", trip)).StatusCode);
+        }
+    }
+
+    [Fact]
     public async Task TripLifecyclePersistsReorderingNightsAndCampsiteAcrossRestart()
     {
         var directory = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());

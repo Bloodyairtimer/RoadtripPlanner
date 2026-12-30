@@ -417,3 +417,355 @@ test('ferry without schedule can be saved before booking',async ({page}) => {
   await expect(page.locator('#summary-distance')).toHaveText('0 km');
   await expect(page.locator('.route-ferry')).toHaveCount(1);
 });
+
+test('compare route alternatives, keep selected geometry and show official vignette evidence',async ({page}) => {
+  const errors=[];page.on('pageerror',e=>errors.push(e.message));await fixtures(page);
+  let comparisons=0,preferences;
+  const option=(points,alternative,country) => {
+    const coordinates=[[points[0].latitude,points[0].longitude],[points[0].latitude-1,points[0].longitude+alternative+1],[points[1].latitude,points[1].longitude]];
+    return {distanceKm:100+alternative*10,durationHours:2+alternative*.2,coordinates,legs:[{distanceKm:100+alternative*10,durationHours:2+alternative*.2,coordinates,midpoint:{latitude:coordinates[1][0],longitude:coordinates[1][1]}}],sections:[{type:'COUNTRY',countryCode:country},{type:'TOLL_VIGNETTE',countryCode:country},{type:'TOLL'}]};
+  };
+  await page.route('**/api/route-options',r=>{
+    const input=r.request().postDataJSON();comparisons++;preferences=input.preferences;
+    return r.fulfill({json:[option(input.points,0,'AUT'),option(input.points,1,'CHE'),option(input.points,2,'AUT')]});
+  });
+  await page.route('**/api/route',r=>{
+    const {points,choices=[]}=r.request().postDataJSON();
+    const routes=points.slice(1).map((_,i)=>option(points.slice(i,i+2),choices.find(c=>c.index===i)?.preferences.alternative ?? 0,choices.some(c=>c.preferences.alternative===1) ? 'CHE' : 'AUT'));
+    return r.fulfill({json:{distanceKm:routes.reduce((s,v)=>s+v.distanceKm,0),durationHours:routes.reduce((s,v)=>s+v.durationHours,0),coordinates:routes.flatMap(v=>v.coordinates),legs:routes.flatMap(v=>v.legs),sections:routes.flatMap(v=>v.sections)}});
+  });
+  await newTrip(page);
+  await page.locator('#set-start').click();await choosePlace(page,'Ermelo');
+  await page.locator('#set-end').click();await choosePlace(page,'Ermelo');
+  await page.locator('#add-place').click();await choosePlace(page,'Milan');
+  await expect(page.locator('#summary-distance')).toHaveText('200 km');
+  await page.locator('[data-route-choices="0"]').click();
+  await expect(page.locator('.route-option')).toHaveCount(3);
+  await expect(page.locator('.route-option').nth(1)).toContainText('Switzerland');
+  await page.locator('#route-optimization').selectOption('shortest');
+  await page.locator('#route-avoid-tolls').check();
+  await expect(page.locator('.route-option')).toHaveCount(0);
+  await page.locator('#route-compare').click();
+  await expect(page.locator('.route-option')).toHaveCount(3);
+  expect(preferences.optimization).toBe('shortest');expect(preferences.avoidTolls).toBe(true);
+  await page.locator('[data-use-route="1"]').click();
+  await expect(page.locator('#summary-distance')).toHaveText('210 km');
+  await expect(page.locator('.route-leg')).toHaveCount(2);
+  await page.locator('[data-focus-leg="0"]').click();
+  await expect(page.locator('.route-selected')).toHaveCount(1);
+  await expect(page.locator('.route-leg')).toHaveCount(2);
+  await page.locator('#travel-info summary').click();
+  await expect(page.locator('#travel-evidence')).toContainText('Vignette roads: Switzerland');
+  await expect(page.locator('#travel-countries')).toContainText('Swiss government rules');
+  await expect(page.locator('#travel-countries')).not.toContainText('ASFINAG');
+  await page.locator('#save-trip').click();await expect(page.locator('#save-state')).toHaveText('All changes saved');
+  await page.reload();await expect(page.locator('#summary-distance')).toHaveText('210 km');
+  await expect(page.locator('[data-route-choices="0"]')).toHaveText('Route chosen ▾');
+  await page.setViewportSize({width:390,height:844});
+  await page.locator('[data-route-choices="0"]').click();
+  await expect(page.locator('#route-optimization')).toHaveValue('shortest');
+  await expect(page.locator('#route-avoid-tolls')).toBeChecked();
+  await expect(page.locator('.route-option')).toHaveCount(3);
+  await page.screenshot({path:'../../TestResults/route-options-mobile.png',fullPage:true});
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true);
+  await page.locator('#route-reset').click();await expect(page.locator('#summary-distance')).toHaveText('200 km');
+  expect(comparisons).toBe(3);expect(errors).toEqual([]);
+});
+
+test('unknown road-charge data is explicit and country guides can be checked manually',async ({page})=>{
+  await fixtures(page);await newTrip(page);
+  await page.locator('#set-start').click();await choosePlace(page,'Ermelo');
+  await page.locator('#set-end').click();await choosePlace(page,'Nice');
+  await expect(page.locator('#summary-distance')).toHaveText('100 km');
+  await page.locator('#travel-info summary').click();
+  await expect(page.locator('#travel-evidence')).toContainText('data unavailable');
+  await page.locator('#travel-manual').selectOption('AUT');
+  await expect(page.locator('#travel-countries')).toContainText('Manual country check');
+  await expect(page.locator('#travel-countries')).toContainText('Brenner A13');
+  await expect(page.locator('#travel-scope')).toContainText('2026-12-12');
+  // Comparisons fail visibly; no fake alternatives or automatic route change.
+  await page.route('**/api/route-options',r=>r.fulfill({status:503,json:{detail:'Routing provider is unavailable'}}));
+  await page.locator('[data-route-choices="0"]').click();
+  await expect(page.locator('#route-results')).toContainText('Routing provider is unavailable');
+  await expect(page.locator('.route-option')).toHaveCount(0);
+});
+
+test('tentative places stay visible, preserve details and can return to the route; map expands',async ({page})=>{
+  const errors=[];page.on('pageerror',e=>errors.push(e.message));await fixtures(page);
+  let requestedPoints=[];page.on('request',r=>{if(r.url().endsWith('/api/route')) requestedPoints=r.postDataJSON().points;});
+  await newTrip(page);
+  await page.locator('#set-start').click();await choosePlace(page,'Ermelo');
+  await page.locator('#set-end').click();await choosePlace(page,'Ermelo');
+  await page.locator('#add-place').click();await choosePlace(page,'Milan');
+  await page.locator('#add-place').click();await choosePlace(page,'Nice');
+  await expect(page.locator('#summary-distance')).toHaveText('300 km');
+  await page.locator('.stop-notes').first().fill('Keep this idea for later');
+  await page.locator('.nights-control input').first().fill('4');
+  await page.locator('.nights-control input').first().press('Tab');
+  await page.locator('.camp-button').first().click();
+  await page.getByRole('button',{name:'Stay here',exact:true}).click();
+  await page.locator('[data-close="camp-dialog"]').click();
+  await expect(page.locator('#summary-nights')).toHaveText('5');
+  await page.getByRole('button',{name:'Make Milan tentative',exact:true}).click();
+  await expect(page.locator('#summary-distance')).toHaveText('200 km');
+  await expect(page.locator('#summary-nights')).toHaveText('1');
+  await expect(page.locator('#summary-stops')).toHaveText('1');
+  await expect(page.locator('#summary-stops-label')).toContainText('1 tentative');
+  await expect(page.locator('.tentative-stop')).toHaveCount(1);
+  await expect(page.locator('.tentative-stop .stop-date')).toHaveText('Tentative · Not on route');
+  await expect(page.locator('.map-tentative')).toHaveCount(1);
+  expect(requestedPoints.some(p=>p.latitude===places.Milan.latitude)).toBe(false);
+  await expect(page.locator('.drive-leg')).toHaveCount(2);
+  await page.locator('#save-trip').click();await expect(page.locator('#save-state')).toHaveText('All changes saved');
+  await page.reload();await expect(page.locator('#summary-distance')).toHaveText('200 km');
+  await expect(page.locator('.tentative-stop .stop-notes')).toHaveValue('Keep this idea for later');
+  await expect(page.locator('.tentative-stop .selected-camp')).toContainText('Sunny Coast Camping');
+  await expect(page.locator('.tentative-stop .nights-control input')).toHaveValue('4');
+  await page.locator('#expand-map').click();
+  await expect(page.locator('#expand-map')).toHaveAttribute('aria-expanded','true');
+  await expect(page.locator('#map-panel')).toHaveClass(/map-expanded/);
+  await expect(page.locator('.route-leg')).toHaveCount(2);
+  await expect(page.locator('.map-tentative')).toHaveCount(1);
+  const mapSize=await page.locator('#map').boundingBox();expect(mapSize.height).toBeGreaterThan(600);
+  await page.locator('.map-end').click();await expect(page.locator('#place-dialog')).toBeVisible();
+  await page.locator('[data-close="place-dialog"]').click();
+  await page.screenshot({path:'../../TestResults/expanded-map-desktop.png',fullPage:false});
+  await page.locator('#expand-map').click();await expect(page.locator('#expand-map')).toHaveAttribute('aria-expanded','false');
+  await page.getByRole('button',{name:'Include Milan in route',exact:true}).click();
+  await expect(page.locator('#summary-distance')).toHaveText('300 km');await expect(page.locator('#summary-nights')).toHaveText('5');
+  await expect(page.locator('.map-tentative')).toHaveCount(0);expect(errors).toEqual([]);
+});
+
+test('all tentative places remain on the mobile map; fullscreen fallback closes with Escape',async ({page})=>{
+  await fixtures(page);await newTrip(page);
+  await page.locator('#add-place').click();await choosePlace(page,'Nice');
+  await page.getByRole('button',{name:'Make Nice tentative',exact:true}).click();
+  await expect(page.locator('.map-tentative')).toHaveCount(1);
+  await expect(page.locator('.drive-leg')).toHaveCount(0);await expect(page.locator('#calculate-route')).toBeDisabled();
+  await expect(page.locator('#summary-nights')).toHaveText('0');
+  await page.setViewportSize({width:390,height:844});
+  await page.evaluate(()=>{document.documentElement.requestFullscreen=undefined;});
+  await page.locator('#expand-map').click();await expect(page.locator('#map-panel')).toHaveClass(/map-expanded/);
+  const box=await page.locator('#map-panel').boundingBox();expect(box.width).toBe(390);expect(box.height).toBe(844);
+  await page.screenshot({path:'../../TestResults/expanded-map-mobile.png',fullPage:false});
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true);
+  await page.keyboard.press('Escape');await expect(page.locator('#map-panel')).not.toHaveClass(/map-expanded/);
+  await expect(page.locator('#expand-map')).toBeFocused();
+  await page.getByRole('button',{name:'Include Nice in route',exact:true}).click();await expect(page.locator('.tentative-stop')).toHaveCount(0);
+});
+
+test('new pages bypass stale unversioned scripts so tentative and fullscreen controls work together',async ({page})=>{
+  await fixtures(page);
+  // Model an old cached asset: new HTML must not request these unversioned URLs.
+  await page.route(/\/app\.js$/,r=>r.fulfill({contentType:'text/javascript',body:'window.usedOldApp=true;'}));
+  await page.route(/\/planner\.mjs$/,r=>r.fulfill({contentType:'text/javascript',body:'window.usedOldPlanner=true;export const old=true;'}));
+  await newTrip(page);
+  const appSource=await page.locator('script[src*="/app.js"]').getAttribute('src');
+  expect(appSource).toMatch(/\/app\.js\?v=[0-9a-f]{16}$/);
+  await page.locator('#add-place').click();await choosePlace(page,'Nice');
+  await page.getByRole('button',{name:'Make Nice tentative',exact:true}).click();
+  await expect(page.locator('.map-tentative')).toHaveCount(1);
+  await page.locator('#expand-map').click();await expect(page.locator('#map-panel')).toHaveClass(/map-expanded/);
+  await page.locator('#expand-map').click();await expect(page.locator('#map-panel')).not.toHaveClass(/map-expanded/);
+  expect(await page.evaluate(()=>!!window.usedOldApp || !!window.usedOldPlanner)).toBe(false);
+});
+
+test('search a camping by name rather than only filtering the initial nearby list',async ({page})=>{
+  await fixtures(page);await newTrip(page);
+  await page.locator('#add-place').click();await choosePlace(page,'Nice');
+  let received='';
+  await page.route('**/api/campsites/search?*',r=>{
+    const q=new URL(r.request().url()).searchParams.get('q');received=q ?? '';
+    return r.fulfill({json:{campsites:q ? [{id:'way/43578192',name:'Falkensteiner Camping Wörthersee',latitude:46.6179776,longitude:14.2573604,distanceKm:1,type:'camp_site',facilities:[],source:'OpenStreetMap',aliases:['Campingplatz Klagenfurt am Wörthersee'],website:'https://www.falkensteinercamping.com/woerthersee'}] : [],warnings:[]}});
+  });
+  await page.locator('.camp-button').click();await expect(page.locator('#camp-results')).toContainText('No campsites found');
+  await page.locator('#camp-name-filter').fill('Falkensteiner Camping Worthersee');
+  await page.locator('#camp-name-form').getByRole('button',{name:'Search by name',exact:true}).click();
+  await expect(page.locator('.camp-card')).toContainText('Falkensteiner Camping Wörthersee');
+  await expect(page.locator('.camp-card')).toContainText('Also listed as: Campingplatz Klagenfurt');
+  expect(received).toBe('Falkensteiner Camping Worthersee');
+  await page.getByRole('button',{name:'Stay here',exact:true}).click();
+  await page.locator('[data-close="camp-dialog"]').click();
+  await page.locator('#save-trip').click();await expect(page.locator('#save-state')).toHaveText('All changes saved');
+  await page.reload();await expect(page.locator('.selected-camp')).toContainText('Falkensteiner Camping Wörthersee');
+});
+
+test('tentative names appear only on click while all markers and the route stay visible',async ({page})=>{
+  const errors=[];page.on('pageerror',e=>errors.push(e.message));await fixtures(page);await newTrip(page);
+  await page.locator('#set-start').click();await choosePlace(page,'Ermelo');
+  await page.locator('#set-end').click();await choosePlace(page,'Nice');
+  await page.locator('#add-place').click();await choosePlace(page,'Milan');
+  await expect(page.locator('#summary-distance')).toHaveText('200 km');
+  await page.locator('.map-stop[title="Milan"]').click();
+  await expect(page.locator('.map-place-popup')).toContainText('Opgenomen in route');
+  await page.locator('.map-place-popup').getByRole('button',{name:'Voorlopig maken',exact:true}).click();
+  await expect(page.locator('#summary-distance')).toHaveText('100 km');
+  await page.locator('#import-concepts').click();
+  await page.locator('#concept-input').fill(JSON.stringify({concepts:[places.Annecy,{name:'Innsbruck',latitude:47.27,longitude:11.4},{name:'Salzburg',latitude:47.8,longitude:13}]}));
+  await page.locator('#concept-add').click();await expect(page.locator('#save-state')).toHaveText('All changes saved');
+  await expect(page.locator('.map-tentative')).toHaveCount(4);
+  await expect(page.locator('.map-tentative-label')).toHaveCount(0);
+  await expect(page.locator('.map-place-popup')).toHaveCount(0);
+  const milan=page.locator('.map-tentative[aria-label="Voorlopig · Milan"]');
+  await expect(milan).toHaveJSProperty('title','');
+  await milan.hover();await expect(page.locator('.leaflet-tooltip')).toHaveCount(0);
+  await milan.click();await expect(page.locator('.map-place-popup strong')).toHaveText('Milan');
+  await expect(page.locator('.map-place-popup')).toContainText('Voorlopig · Niet in route');
+  await page.locator('.leaflet-popup-close-button').click();
+  await page.locator('.map-tentative[aria-label="Voorlopig · Annecy"]').click();
+  await expect(page.locator('.map-place-popup')).toHaveCount(1);await expect(page.locator('.map-place-popup strong')).toHaveText('Annecy');
+  await page.locator('.leaflet-popup-close-button').click();await expect(page.locator('.map-place-popup')).toHaveCount(0);
+  await page.setViewportSize({width:390,height:844});
+  await page.locator('#expand-map').click();
+  await expect(page.locator('.map-tentative')).toHaveCount(4);await expect(page.locator('.map-tentative-label')).toHaveCount(0);
+  await page.screenshot({path:'../../TestResults/tentative-map-click-mobile.png',fullPage:false});
+  await milan.click();await expect(page.locator('.map-place-popup strong')).toHaveText('Milan');
+  await page.locator('.map-place-popup').getByRole('button',{name:'Opnemen in route',exact:true}).click();
+  await expect(page.locator('#summary-distance')).toHaveText('200 km');
+  await expect(page.locator('.map-tentative')).toHaveCount(3);await expect(page.locator('.route-leg')).toHaveCount(2);
+  await page.locator('#expand-map').click();expect(errors).toEqual([]);
+});
+
+test('bulk AI import appends tentative places, websites and notes without changing route',async ({page})=>{
+  const calls=await fixtures(page);await newTrip(page);
+  await page.locator('#set-start').click();await choosePlace(page,'Ermelo');
+  await page.locator('#set-end').click();await choosePlace(page,'Nice');
+  await expect(page.locator('#summary-distance')).toHaveText('100 km');
+  await page.locator('#save-trip').click();await expect(page.locator('#save-state')).toHaveText('All changes saved');
+  const before=calls();let placeCalls=0;page.on('request',r=>{if(r.url().includes('/api/places?'))placeCalls++;});
+  await page.locator('#import-concepts').click();
+  await page.locator('#concept-input').fill(JSON.stringify({concepts:[{...places.Annecy,website:'https://example.com/lake',notes:'Swim here',isTentative:false,nights:8},{...places.Milan,website:'https://example.com/milan'}]}));
+  await expect(page.locator('#concept-dialog input[type=checkbox]')).toHaveCount(0);
+  await page.locator('#concept-add').click();await expect(page.locator('#concept-dialog')).not.toBeVisible();
+  await expect(page.locator('#save-state')).toHaveText('All changes saved');
+  await expect(page.locator('.tentative-stop')).toHaveCount(2);await expect(page.locator('#summary-distance')).toHaveText('100 km');
+  expect(calls()).toBe(before);expect(placeCalls).toBe(0);
+  await page.reload();await expect(page.locator('.tentative-stop')).toHaveCount(2);
+  const card=page.locator('.stop-card').filter({hasText:'Annecy'});
+  await expect(card.locator('.stop-notes')).toHaveValue('Swim here');await expect(card.locator('.nights-control input')).toHaveValue('0');
+  await expect(card.locator('.stop-website a')).toHaveAttribute('href','https://example.com/lake');
+  await card.getByRole('button',{name:'Website wijzigen'}).click();await page.locator('#place-website').fill('https://example.com/updated');
+  await page.locator('#place-website-save').click();await page.locator('#save-trip').click();await expect(page.locator('#save-state')).toHaveText('All changes saved');
+  await page.reload();await expect(page.locator('.stop-card').filter({hasText:'Annecy'}).locator('.stop-website a')).toHaveAttribute('href','https://example.com/updated');
+});
+
+test('direct name import retains every idea and resolves missing locations later',async ({page})=>{
+  await fixtures(page);await newTrip(page);await page.locator('#import-concepts').click();
+  await page.locator('#concept-input').fill('{bad}');await page.locator('#concept-add').click();await expect(page.locator('#concept-error')).toContainText('Ongeldige JSON');await expect(page.locator('.stop-card')).toHaveCount(0);
+  await page.locator('#concept-input').fill('Annecy\nUnknown');await page.locator('#concept-add').click();
+  await expect(page.locator('#concept-dialog')).not.toBeVisible();await expect(page.locator('#save-state')).toHaveText('All changes saved');
+  await expect(page.locator('.tentative-stop')).toHaveCount(2);await expect(page.locator('.map-stop')).toHaveCount(1);
+  await page.reload();await expect(page.locator('.tentative-stop')).toHaveCount(2);
+  const unknown=page.locator('.stop-card').filter({hasText:'Unknown'});await expect(unknown).toContainText('Locatie nog bepalen');
+  await unknown.locator('.tentative-toggle').click();await choosePlace(page,'Nice');
+  await expect(page.locator('.tentative-stop')).toHaveCount(2);await expect(page.locator('.map-stop')).toHaveCount(2);
+  await page.locator('#save-trip').click();await expect(page.locator('#save-state')).toHaveText('All changes saved');
+});
+
+test('website editing retains the campsite and supports start and finish links',async ({page})=>{
+  const calls=await fixtures(page);await newTrip(page);
+  await page.locator('#set-start').click();await page.locator('#place-website').fill('https://example.com/start');await choosePlace(page,'Ermelo');
+  await page.locator('#return-home').click();await expect(page.locator('#end-website')).toHaveAttribute('href','https://example.com/start');
+  await page.locator('#add-place').click();await choosePlace(page,'Nice');
+  await expect(page.locator('#summary-distance')).toHaveText('200 km');
+  await page.locator('.stop-card').getByRole('button',{name:'Find campsites'}).click();await page.getByRole('button',{name:'Stay here',exact:true}).click();await page.locator('[data-close="camp-dialog"]').click();
+  const before=calls();await page.locator('.stop-card').getByRole('button',{name:'+ Website',exact:true}).click();
+  await page.locator('#place-website').fill('javascript:alert(1)');await page.locator('#place-website-save').click();await expect(page.locator('#place-dialog')).toBeVisible();
+  await page.locator('#place-website').fill('https://example.com/nice');await page.locator('#place-website-save').click();
+  await expect(page.locator('.selected-camp')).toContainText('Sunny Coast Camping');await expect(page.locator('.stop-website a')).toHaveAttribute('href','https://example.com/nice');expect(calls()).toBe(before);
+  await page.locator('#save-trip').click();await expect(page.locator('#save-state')).toHaveText('All changes saved');await page.reload();await expect(page.locator('.selected-camp')).toContainText('Sunny Coast Camping');
+  await page.locator('.stop-card').getByRole('button',{name:'Website wijzigen'}).click();await page.locator('#place-website').fill('');await page.locator('#place-website-save').click();await expect(page.locator('.stop-website a')).toHaveCount(0);
+});
+
+test('import failure keeps unsaved concepts for retry and the mobile dialog fits',async ({page})=>{
+  await fixtures(page);await newTrip(page);await page.setViewportSize({width:390,height:844});
+  await page.locator('#import-concepts').click();await page.locator('#concept-input').fill(JSON.stringify([{...places.Annecy,notes:'Lake day',website:'https://example.com'}]));
+  await expect(page.locator('#concept-dialog input[type=checkbox]')).toHaveCount(0);
+  const bounds=await page.locator('#concept-dialog').boundingBox();expect(bounds.x).toBeGreaterThanOrEqual(0);expect(bounds.x+bounds.width).toBeLessThanOrEqual(391);
+  await page.screenshot({path:'../../TestResults/concept-import-mobile.png'});
+  await page.route('**/api/trips/*',async r=>r.request().method()==='PUT' ? r.fulfill({status:503,json:{detail:'Storage unavailable'}}) : r.continue());
+  await page.locator('#concept-add').click();await expect(page.locator('#toast')).toContainText('Storage unavailable');await expect(page.locator('#save-state')).toHaveText('Unsaved changes');await expect(page.locator('.tentative-stop')).toHaveCount(1);
+  await page.unroute('**/api/trips/*');await page.locator('#save-trip').click();await expect(page.locator('#save-state')).toHaveText('All changes saved');await page.reload();await expect(page.locator('.tentative-stop')).toHaveCount(1);
+});
+
+test('ambiguous and unavailable geocoding never block importing all concepts',async ({page})=>{
+  await fixtures(page);await newTrip(page);
+  await page.route('**/api/places?*',r=>new URL(r.request().url()).searchParams.get('q')==='Ambiguous' ? r.fulfill({json:[places.Annecy,places.Nice]}) : r.fulfill({status:429,json:{detail:'Wait a minute'}}));
+  await page.locator('#import-concepts').click();await page.locator('#concept-input').fill('Ambiguous\nLimited\nNot searched');await page.locator('#concept-add').click();
+  await expect(page.locator('#concept-dialog')).not.toBeVisible();await expect(page.locator('#save-state')).toHaveText('All changes saved');
+  await expect(page.locator('.tentative-stop')).toHaveCount(3);await expect(page.locator('.map-stop')).toHaveCount(0);
+  await expect(page.locator('.stop-date').filter({hasText:'Locatie nog bepalen'})).toHaveCount(3);
+});
+
+test('import file needs one click and stopping lookup still adds every idea',async ({page})=>{
+  await fixtures(page);await newTrip(page);
+  let release;const gate=new Promise(resolve=>release=resolve);
+  await page.route('**/api/places?*',async r=>{await gate;await r.fulfill({json:[places.Nice]}).catch(()=>{});});
+  await page.locator('#import-concepts').click();
+  await page.locator('#concept-file').setInputFiles({name:'concepts.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify({concepts:[{name:'Unknown one'},{name:'Unknown two'}]}))});
+  await expect(page.locator('#concept-input')).toHaveValue(/Unknown one/);await page.locator('#concept-add').click();
+  await expect(page.locator('#concept-status')).toContainText('Unknown one');
+  await page.locator('#concept-cancel-search').click();release();
+  await expect(page.locator('#concept-dialog')).not.toBeVisible();await expect(page.locator('#save-state')).toHaveText('All changes saved');await expect(page.locator('.tentative-stop')).toHaveCount(2);
+  await expect(page.locator('.map-stop')).toHaveCount(0);
+});
+
+// Keep deletion flows isolated while exercising the real authenticated persistence API.
+async function isolatedTripList(page) {
+  const ids=new Set();
+  await page.route('**/api/trips',async r=>{
+    if(r.request().method()!=='GET')return r.continue();
+    const response=await r.fetch();
+    await r.fulfill({response,json:(await response.json()).filter(t=>ids.has(t.id))});
+  });
+  return ids;
+}
+async function rememberTrip(page,ids) {
+  await expect(page.locator('#trip-dialog')).not.toBeVisible();
+  await expect(page.locator('#save-state')).toHaveText('All changes saved');
+  const id=await page.evaluate(()=>localStorage.getItem('roam-trip'));ids.add(id);return id;
+}
+test('trip deletion from the list can be cancelled and preserves unsaved edits on another trip',async ({page})=>{
+  await fixtures(page);const ids=await isolatedTripList(page);
+  await newTrip(page);const firstId=await rememberTrip(page,ids), firstName=await page.locator('#trip-title').textContent();
+  await newTrip(page);const secondId=await rememberTrip(page,ids), secondName=await page.locator('#trip-title').textContent();
+  await page.locator('#trip-notes').fill('Keep these unsaved ideas');
+  let message='';page.once('dialog',d=>{message=d.message();return d.dismiss();});
+  await page.locator(`[data-delete-trip="${firstId}"]`).click();
+  expect(message).toContain(firstName);await expect(page.locator('.trip-link')).toHaveCount(2);
+  await expect(page.locator('#trip-title')).toHaveText(secondName);await expect(page.locator('#trip-notes')).toHaveValue('Keep these unsaved ideas');
+  page.once('dialog',d=>d.accept());await page.locator(`[data-delete-trip="${firstId}"]`).click();
+  await expect(page.locator(`[data-trip="${firstId}"]`)).toHaveCount(0);await expect(page.locator('#trip-title')).toHaveText(secondName);
+  await expect(page.locator('#trip-notes')).toHaveValue('Keep these unsaved ideas');await expect(page.locator('#save-state')).toHaveText('Unsaved changes');
+  await page.locator('#save-trip').click();await expect(page.locator('#save-state')).toHaveText('All changes saved');await page.reload();
+  await expect(page.locator('.trip-link')).toHaveCount(1);await expect(page.locator('#trip-notes')).toHaveValue('Keep these unsaved ideas');
+  await page.setViewportSize({width:390,height:844});
+  const trash=page.locator(`[data-delete-trip="${secondId}"]`);await expect(trash).toBeVisible();
+  await page.screenshot({path:'../../TestResults/delete-trip-mobile.png',fullPage:false});
+  page.once('dialog',d=>d.accept());await trash.click();
+  await expect(page.locator('#welcome')).toBeVisible();await expect(page.locator('#workspace')).not.toBeVisible();await expect(page.locator('#trip-count')).toHaveText('0');
+  expect(await page.evaluate(()=>localStorage.getItem('roam-trip'))).toBeNull();
+  await page.reload();await expect(page.locator('#welcome')).toBeVisible();await expect(page.locator('.trip-link')).toHaveCount(0);
+});
+test('trip deletion from settings opens a remaining saved trip',async ({page})=>{
+  await fixtures(page);const ids=await isolatedTripList(page);
+  await newTrip(page);const firstId=await rememberTrip(page,ids), firstName=await page.locator('#trip-title').textContent();
+  await newTrip(page);const secondId=await rememberTrip(page,ids);
+  await page.locator('#trip-notes').fill('Discard with this trip');await page.locator('#trip-settings').click();
+  let message='';page.once('dialog',d=>{message=d.message();return d.accept();});await page.locator('#delete-trip').click();
+  expect(message).toContain('onopgeslagen');await expect(page.locator('#trip-dialog')).not.toBeVisible();
+  await expect(page.locator('#trip-title')).toHaveText(firstName);await expect(page.locator(`[data-trip="${secondId}"]`)).toHaveCount(0);
+  await expect(page.locator('#trip-notes')).toHaveValue('');await expect(page.locator('#save-state')).toHaveText('All changes saved');
+  expect(await page.evaluate(()=>localStorage.getItem('roam-trip'))).toBe(firstId);
+  await page.reload();await expect(page.locator('#trip-title')).toHaveText(firstName);await expect(page.locator('.trip-link')).toHaveCount(1);
+});
+test('trip deletion failure keeps the trip and its unsaved changes for retry',async ({page})=>{
+  await fixtures(page);const ids=await isolatedTripList(page);await newTrip(page);const id=await rememberTrip(page,ids);
+  await page.locator('#trip-notes').fill('Do not lose this');
+  await page.route(`**/api/trips/${id}?*`,r=>r.request().method()==='DELETE' ? r.fulfill({status:409,json:{detail:'Trip changed in another tab'}}) : r.continue());
+  page.once('dialog',d=>d.accept());await page.locator(`[data-delete-trip="${id}"]`).click();
+  await expect(page.locator('#toast')).toContainText('Trip changed in another tab');await expect(page.locator('.trip-link')).toHaveCount(1);
+  await expect(page.locator('#trip-notes')).toHaveValue('Do not lose this');await expect(page.locator('#save-state')).toHaveText('Unsaved changes');
+  await page.unroute(`**/api/trips/${id}?*`);page.once('dialog',d=>d.accept());await page.locator(`[data-delete-trip="${id}"]`).click();
+  await expect(page.locator('#welcome')).toBeVisible();await expect(page.locator('.trip-link')).toHaveCount(0);
+});
