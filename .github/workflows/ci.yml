@@ -90,3 +90,33 @@ jobs:
             sleep 1
           done
           python3 tests/docker_smoke.py restart
+
+  publish:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    needs: [build-and-test, browser, docker]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish production image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          push: true
+          tags: |
+            ghcr.io/bloodyairtimer/roadtripplanner:main
+            ghcr.io/bloodyairtimer/roadtripplanner:sha-${{ github.sha }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/Bloodyairtimer/RoadtripPlanner
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
