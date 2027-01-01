@@ -14,7 +14,7 @@ public sealed class FrontendAssets
 
     public FrontendAssets(IFileProvider provider)
     {
-        var names = new[] {"index.html","login.html","app.js","planner.mjs","login.js","app.css"};
+        var names = new[] {"index.html","login.html","app.js","planner.mjs","poster.mjs","login.js","app.css"};
         foreach (var name in names)
         {
             using var reader = new StreamReader(provider.GetFileInfo(name).CreateReadStream());

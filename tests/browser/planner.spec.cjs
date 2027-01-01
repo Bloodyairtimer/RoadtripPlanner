@@ -769,3 +769,76 @@ test('trip deletion failure keeps the trip and its unsaved changes for retry',as
   await page.unroute(`**/api/trips/${id}?*`);page.once('dialog',d=>d.accept());await page.locator(`[data-delete-trip="${id}"]`).click();
   await expect(page.locator('#welcome')).toBeVisible();await expect(page.locator('.trip-link')).toHaveCount(0);
 });
+
+async function seedPosterTrip(page,input) {
+  const session=await (await page.request.get('/api/auth/session')).json();
+  const response=await page.request.post('/api/trips',{data:input,headers:{'X-CSRF-TOKEN':session.csrfToken}});
+  expect(response.ok()).toBeTruthy();const trip=await response.json();
+  await page.addInitScript(id=>localStorage.setItem('roam-trip',id),trip.id);
+  await page.goto('/');await expect(page.locator('#trip-title')).toHaveText(trip.name);return trip;
+}
+const posterHome={name:'Ermelo',description:'Ermelo',latitude:52.3,longitude:5.6};
+const posterTrip={name:'Zomer tussen de bergen',startDate:'2027-07-10',endDate:'2027-07-30',startLocation:posterHome,endLocation:posterHome,stops:[
+  {name:'Camping Steinplatte',latitude:47.59,longitude:12.57,nights:4},
+  {name:'Camping Mayrhofen',latitude:47.16,longitude:11.86,nights:5},
+  {name:'Voorlopig geheim',latitude:46.8,longitude:11.3,nights:20,isTentative:true}
+],notes:'Private booking reference: never print me'};
+const transparentTile=Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256"/>');
+test('trip poster prints one A3 sheet with callouts, return kilometres and editable holiday text',async ({page})=>{
+  const errors=[];page.on('pageerror',e=>errors.push(e.message));const calls=await fixtures(page);
+  await page.route('https://tile.openstreetmap.org/**',r=>r.fulfill({contentType:'image/svg+xml',body:transparentTile}));
+  await seedPosterTrip(page,posterTrip);await expect(page.locator('#summary-distance')).toHaveText('300 km');
+  const before=calls();await page.locator('#open-poster').click();
+  await expect(page.locator('#poster-print')).toBeEnabled();await expect(page.locator('.poster-callout')).toHaveCount(3);
+  await expect(page.locator('#poster-pages')).toContainText('Camping Steinplatte');await expect(page.locator('#poster-pages')).toContainText('Camping Mayrhofen');
+  await expect(page.locator('#poster-pages')).toContainText('300 km over de weg');await expect(page.locator('#poster-pages')).not.toContainText('Voorlopig geheim');
+  await expect(page.locator('#poster-pages')).not.toContainText('Private booking');await expect(page.locator('[data-poster-leg]')).toHaveCount(3);
+  await page.locator('#poster-title').fill('Samen naar de bergen');await page.locator('#poster-subtitle').fill('Onze zomer vol kleine avonturen');
+  await expect(page.locator('#poster-pages')).toContainText('Samen naar de bergen');await expect(page.locator('#poster-print')).toBeEnabled();
+  await page.setViewportSize({width:1500,height:1400});await page.locator('.trip-poster').screenshot({path:'../../TestResults/trip-poster-desktop.png'});
+  await page.emulateMedia({media:'print'});await expect(page.locator('.sidebar')).not.toBeVisible();await expect(page.locator('.poster-toolbar')).not.toBeVisible();
+  const pdf=await page.pdf({path:'../../TestResults/trip-poster-A3.pdf',preferCSSPageSize:true,printBackground:true});
+  expect((pdf.toString('latin1').match(/\/Type\s*\/Page\b/g)||[]).length).toBe(1);
+  await page.emulateMedia({media:'screen'});await page.locator('#close-poster').click();
+  await expect(page.locator('#trip-title')).toHaveText(posterTrip.name);await expect(page.locator('#trip-notes')).toHaveValue(posterTrip.notes);
+  expect(calls()).toBe(before);expect(errors).toEqual([]);
+});
+test('trip poster supports mobile A4 portrait and explicit missing route/background fallbacks',async ({page})=>{
+  await fixtures(page);await page.route('**/api/route',r=>r.fulfill({status:503,json:{detail:'Route temporarily unavailable'}}));
+  await seedPosterTrip(page,posterTrip);await expect(page.locator('#calculate-route')).toBeEnabled();
+  await page.setViewportSize({width:390,height:844});await page.locator('#open-poster').click();
+  await page.locator('#poster-format').selectOption('a4-portrait');await expect(page.locator('#poster-print')).toBeEnabled();
+  await expect(page.locator('#poster-status')).toContainText('kaartachtergrond');await expect(page.locator('#poster-status')).toContainText('Rijafstanden ontbreken');
+  await expect(page.locator('.poster-tiles')).toHaveCount(0);await expect(page.locator('#poster-pages')).toContainText('afstand volgt');
+  await page.locator('#poster-background').uncheck();await expect(page.locator('#poster-print')).toBeEnabled();
+  await expect(page.locator('.poster-art')).toHaveAttribute('viewBox','0 0 848 1200');
+  const bounds=await page.locator('#poster-dialog').boundingBox();expect(bounds.x).toBeGreaterThanOrEqual(0);expect(bounds.x+bounds.width).toBeLessThanOrEqual(391);
+  await page.screenshot({path:'../../TestResults/trip-poster-mobile.png',fullPage:false});
+  await page.route('**/api/route',r=>{
+    const {points}=r.request().postDataJSON();
+    const legs=points.slice(1).map((p,i)=>({distanceKm:80,durationHours:1,coordinates:[[points[i].latitude,points[i].longitude],[p.latitude,p.longitude]],midpoint:p}));
+    return r.fulfill({json:{distanceKm:80*legs.length,durationHours:legs.length,legs,coordinates:points.map(p=>[p.latitude,p.longitude])}});
+  });
+  await page.locator('#poster-update-route').click();await expect(page.locator('#poster-pages')).toContainText('240 km over de weg');await expect(page.locator('#poster-print')).toBeEnabled();
+  const title=await page.title();await page.evaluate(()=>window.print=()=>window.__posterPrintTitle=document.title);
+  await page.locator('#poster-print').click();expect(await page.evaluate(()=>window.__posterPrintTitle)).toBe(posterTrip.name);expect(await page.title()).toBe(title);
+  await page.keyboard.press('Escape');await expect(page.locator('#poster-dialog')).not.toBeVisible();await expect(page.locator('body')).not.toHaveClass(/poster-open/);
+});
+test('long trip poster paginates callouts without losing planned locations or adding blank PDF pages',async ({page})=>{
+  await fixtures(page);
+  const stops=Array.from({length:18},(_,i)=>({name:`Camping ${i+1} aan het meer met uitzicht op de bergen`,latitude:45+i*.1,longitude:9+i*.1,nights:1}));
+  await seedPosterTrip(page,{...posterTrip,name:'Een lange zomerreis',stops});
+  await expect(page.locator('#summary-distance')).toHaveText('1,900 km');await page.locator('#open-poster').click();
+  await page.locator('#poster-background').uncheck();await page.locator('#poster-format').selectOption('a4-portrait');await expect(page.locator('#poster-print')).toBeEnabled();
+  await expect(page.locator('.poster-callout')).toHaveCount(19);const sheets=await page.locator('.trip-poster').count();expect(sheets).toBeGreaterThan(1);
+  await expect(page.locator('#poster-status')).toContainText('meerdere bladen');
+  const printedNames=await page.locator('.poster-callout').evaluateAll(cards=>cards.map(c=>c.getAttribute('aria-label')));
+  for(const stop of stops)expect(printedNames).toContain(stop.name);
+  await page.emulateMedia({media:'print'});const pdf=await page.pdf({path:'../../TestResults/trip-poster-A4-pages.pdf',preferCSSPageSize:true,printBackground:true});
+  expect((pdf.toString('latin1').match(/\/Type\s*\/Page\b/g)||[]).length).toBe(sheets);
+});
+test('trip poster excludes all tentative ideas and disables printing when no planned location remains',async ({page})=>{
+  await fixtures(page);await seedPosterTrip(page,{name:'Alleen ideeën',stops:[{name:'Nog bepalen',latitude:null,longitude:null,isTentative:true}]});
+  await page.locator('#open-poster').click();await expect(page.locator('#poster-print')).toBeDisabled();await expect(page.locator('.trip-poster')).toHaveCount(0);
+  await expect(page.locator('#poster-status')).toContainText('geplande locatie');await page.locator('#close-poster').click();await expect(page.locator('.tentative-stop')).toHaveCount(1);
+});
