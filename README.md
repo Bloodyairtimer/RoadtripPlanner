@@ -47,6 +47,16 @@ The runtime uses the non-root `app` user. For bind mounts instead of named volum
 - Use **Save changes** (or Ctrl/Cmd+S). The app warns before leaving unsaved work; a version check prevents silently overwriting another tab's edits. On a conflict, export your edits if needed, then reload to get the latest version.
 - Trip settings let you rename, change start/end dates, duplicate, export or delete a trip. Importing an export creates a separate trip.
 
+## Printing a trip poster
+
+Choose **Reisposter** above the map for a separate, printable holiday poster. It includes your trip name, editable subtitle, travel dates, planned nights, location call-outs with numbered leaders, the full route and the driving distance of every leg, including the final return. Choose A4 or A3, landscape or portrait, then **Afdrukken / PDF**. In the browser print dialog choose the matching paper size, disable browser headers/footers and optionally save as PDF. The poster uses vector text and route lines for sharp printing; the optional map background uses normal OpenStreetMap raster tiles at the preview's zoom level. The printed footer credits OpenStreetMap with its full copyright URL.
+
+Only planned, located stops and start/finish locations appear. Tentative ideas and private trip notes/booking references are excluded. The poster uses a snapshot of the current plan, including unsaved edits, and its matching calculated route; it does not save or change the trip. Title/subtitle changes affect only the poster. A shared start/finish gets one home call-out, without dropping the return leg. Nearby marker labels spread apart with small connectors; long names wrap, and long itineraries receive additional sheets instead of overlapping or omitted names. Every sheet retains the route overview.
+
+Use **Afstanden bijwerken** if a route is missing. Without a calculated route the poster explicitly shows connecting lines and `afstand volgt`, never invented straight-line driving kilometres. Ferry legs are dashed indicative crossings with their duration when known; no sailing kilometres are invented. The road total excludes ferries, while scheduled nights aboard count in the night total. If the background cannot load, the preview clearly falls back to the vector route and locations. **Kaartachtergrond** can also be disabled deliberately. Printing waits for preview images and any active routing calculation to finish. Closing the preview restores the interactive planner.
+
+Tiles are requested only for the visible poster viewport, using ordinary browser caching and referrers; there is no tile archive, bulk download or high-resolution prefetch. Large itineraries reuse the same viewport across sheets. No additional key, service or package is needed.
+
 ## Deleting a trip
 
 Use the trash icon next to a trip in the sidebar, on desktop or mobile. The confirmation names the trip and explains that its places will also be removed. Cancelling leaves it intact. Deleting a different trip keeps your open trip and unsaved edits; deleting the active trip opens another saved trip, or the welcome screen if none remain. Deletion also remains available through **Trip settings → Delete trip**. The existing authenticated, CSRF-protected, version-checked endpoint prevents deleting a newer version from a stale tab. A failed deletion leaves the trip and unsaved edits available.

@@ -1,4 +1,5 @@
 import {routeNodes, routeSignature, insertionIndex, formatDriving, campsiteSources, campsiteType, matchesCampsite, defaultCamperProfile, pointAlongLeg, ferryForLeg, ferryRouteLegs, pruneFerries, itineraryPlan, routeChoiceForLeg, routeChoiceRequests, pruneRouteChoices, routeEvidence, plannedStops, conceptImportExample, conceptImportPrompt, parseConceptImport, prepareConceptStops} from './planner.mjs?v=__ROAM_ASSET_VERSION__';
+import {buildTripPoster} from './poster.mjs?v=__ROAM_ASSET_VERSION__';
 const $ = id => document.getElementById(id);
 const state = { trips: [], trip: null, selected: null, selectedLeg: null, dirty: false, busy: false, camps: [], campStop: null, route: null, routeKey: null, routing: false, routeError: null, campWarnings: [], campError: null, campLoading: false, placeTarget: null, insertLeg: null, insertUnit: 'percent', mapInsert: null };
 let csrfToken, ferryIndex, choiceIndex, choiceRequest = 0, choiceController, choiceResults = [], choicePreferences, travelCatalog, manualCountry = '';
@@ -684,9 +685,76 @@ async function calculateRoute(manual = true) {
     state.routeError = e.message;
     if (manual) notify(e.message,true);
   } finally {
-    if (token === routeRequest) { state.routing = false; queuedRouteKey = null; renderSummary(); renderLegs(); if ($('insert-dialog').open) { $('insert-midpoint').disabled = !validRoute()?.legs[state.insertLeg]; updateInsertPosition(); } }
+    if (token === routeRequest) { state.routing = false; queuedRouteKey = null; renderSummary(); renderLegs(); if ($('poster-dialog').open) refreshPosterRoute(); if ($('insert-dialog').open) { $('insert-midpoint').disabled = !validRoute()?.legs[state.insertLeg]; updateInsertPosition(); } }
   }
 }
+let posterSession=null,posterRender=0,posterDebounce;
+const posterPrintStyle=document.createElement('style');document.head.append(posterPrintStyle);
+function renderPosterPreview() {
+  if(!posterSession || !$('poster-dialog').open)return;
+  const generation=++posterRender;
+  const model=buildTripPoster(posterSession.trip,posterSession.route,{title:$('poster-title').value,subtitle:$('poster-subtitle').value,format:$('poster-format').value,background:$('poster-background').checked});
+  posterSession.model=model;
+  const {format}=model;
+  posterPrintStyle.textContent=`@page { size: ${format.paper}; margin: 8mm; }`;
+  $('poster-pages').style.setProperty('--poster-ratio',`${format.width} / ${format.height}`);
+  $('poster-pages').style.setProperty('--poster-paper-width',`${format.widthMm-16}mm`);
+  $('poster-pages').style.setProperty('--poster-paper-height',`${format.heightMm-16}mm`);
+  $('poster-pages').innerHTML=model.pages.map((p,i)=>`<article class="trip-poster" aria-label="Reisposter blad ${i+1}">${p.svg}</article>`).join('');
+  $('poster-print').disabled=true;
+  $('poster-update-route').disabled=state.routing || routeNodes(posterSession.trip).length<2;
+  if(!model.pages.length){$('poster-status').textContent='Voeg eerst een geplande locatie toe. Voorlopige ideeën blijven buiten deze poster.';return;}
+  $('poster-status').textContent='De poster wordt klaargemaakt…';
+  // Inline SVG images are loaded normally by the browser; no tile export, prefetch or canvas proxy.
+  const images=[...$('poster-pages').querySelectorAll('image')];
+  const waits=images.map(img=>new Promise(resolve=>{
+    const finish=ok=>{clearTimeout(timer);img.removeEventListener('load',loaded);img.removeEventListener('error',failed);resolve({img,ok});};
+    const loaded=()=>finish(true),failed=()=>finish(false),timer=setTimeout(()=>finish(false),8000);
+    img.addEventListener('load',loaded,{once:true});img.addEventListener('error',failed,{once:true});
+  }));
+  Promise.all(waits).then(results=>{
+    if(generation!==posterRender || !$('poster-dialog').open)return;
+    const missingTiles=results.some(r=>!r.ok && r.img.classList.contains('poster-tile'));
+    if(missingTiles)$('poster-pages').querySelectorAll('.poster-tiles').forEach(g=>g.remove());
+    results.filter(r=>!r.ok && !r.img.classList.contains('poster-tile')).forEach(r=>r.img.remove());
+    const pieces=[`${model.pages.length} ${model.pages.length===1 ? 'posterblad' : 'posterbladen'} · ${model.locationCount} locaties.`];
+    if(model.pages.length>1)pieces.push('De naamkaartjes zijn verdeeld over meerdere bladen om alles leesbaar te houden.');
+    if(missingTiles)pieces.push('De kaartachtergrond kon niet volledig laden. De poster toont de route en locaties zonder ondergrond.');
+    if(state.routing)pieces.push('Rijafstanden worden berekend…');
+    else if(model.missingDistances)pieces.push('Rijafstanden ontbreken nog; werk de afstanden bij of print de verbindingslijnen zonder kilometers.');
+    else pieces.push('Klaar om aan de muur te hangen.');
+    $('poster-status').textContent=pieces.join(' ');$('poster-print').disabled=state.routing;
+  });
+}
+function refreshPosterRoute() {
+  if(!posterSession || !$('poster-dialog').open || posterSession.trip.id!==state.trip?.id || posterSession.key!==pointKey())return;
+  posterSession.route=clone(validRoute());renderPosterPreview();
+}
+$('open-poster').addEventListener('click',async()=>{
+  if(!state.trip || state.busy)return;
+  if(mapExpanded)await closeExpandedMap();
+  posterSession={trip:clone(state.trip),route:clone(validRoute()),key:pointKey()};
+  $('poster-title').value=state.trip.name;$('poster-subtitle').value='Nieuwe plekken. Mooie herinneringen.';
+  document.body.classList.add('poster-open');$('poster-dialog').showModal();renderPosterPreview();
+});
+$('close-poster').addEventListener('click',()=>$('poster-dialog').close());
+$('poster-dialog').addEventListener('close',()=>{
+  posterRender++;clearTimeout(posterDebounce);posterSession=null;document.body.classList.remove('poster-open');
+  posterPrintStyle.textContent='';$('poster-pages').innerHTML='';$('open-poster').focus();
+});
+for(const id of ['poster-title','poster-subtitle'])$(id).addEventListener('input',()=>{clearTimeout(posterDebounce);$('poster-print').disabled=true;posterDebounce=setTimeout(renderPosterPreview,180);});
+for(const id of ['poster-format','poster-background'])$(id).addEventListener('change',()=>{clearTimeout(posterDebounce);renderPosterPreview();});
+$('poster-update-route').addEventListener('click',async()=>{
+  if(state.routing)return;
+  $('poster-print').disabled=true;$('poster-update-route').disabled=true;$('poster-status').textContent='Rijafstanden worden bijgewerkt…';
+  await calculateRoute(false);
+});
+$('poster-print').addEventListener('click',()=>{
+  if(!posterSession || $('poster-print').disabled)return;
+  const previousTitle=document.title;document.title=$('poster-title').value.trim() || posterSession.trip.name;
+  try {window.print();} finally {document.title=previousTitle;}
+});
+
 function exportTrip() {
   const blob = new Blob([JSON.stringify(state.trip,null,2)],{type:'application/json'}), url = URL.createObjectURL(blob), a = document.createElement('a');
   a.href = url; a.download = `${state.trip.name.replace(/[^a-z0-9_-]/gi,'-') || 'roadtrip'}.json`; a.click(); setTimeout(() => URL.revokeObjectURL(url),1000);
